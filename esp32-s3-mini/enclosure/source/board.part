@@ -1,0 +1,16 @@
+partdown 3
+part "ESP32-S3 Mini" {
+  use box = part("body.part")
+  bought
+  mass 5 g
+  color "#26282c"
+  // rough: stand-in board with its USB-C socket on the left
+  sketch plan on xy { outline = rect(box.board_l, box.board_w, corner: 1 mm) }
+  pcb = extrude(plan, 1.6 mm)
+  sketch usb_plan on pcb.top { usb = rect(7.5 mm, 9 mm, center: [-box.board_l / 2 + 3 mm, 0], corner: 0.5 mm) }
+  usb = extrude(usb_plan, 3.2 mm)
+  color usb "#c3c7cc"
+  sketch chip_plan on pcb.top { chip = rect(10 mm, 10 mm, center: [2 mm, 0]) }
+  chip = extrude(chip_plan, 1.2 mm)
+  frame foot = place(pcb.bottom, at: [0, 0])
+}

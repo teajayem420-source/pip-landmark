@@ -1,0 +1,74 @@
+partdown 3
+part "Stake" {
+  use box = part("body.part")
+  material "PETG"
+  color "#b9694a"
+  made by print(walls: 6, infill: 40)
+  or made by print(walls: 6, infill: 40), material "ASA" (density: 1070 kg/m3)
+
+  // rough: a common capacitive probe. The same sizes as in the rain hat for the watering timer's probes.
+  param probe_w = 23 mm in 20..26 mm "Probe width"
+  param probe_t = 1.6 mm in 1..2.4 mm "Probe board thickness"
+  param above = 35 mm in 28..45 mm "Probe above the soil line"
+  param grip = 0.25 mm in 0..0.5 mm "Room in the probe's slots"
+  param deep = 70 mm in 50..90 mm "Blade depth in the soil"
+  param flange_t = 4 mm in 3..6 mm "Flange"
+  // why: 16 mm ribs were too weak for a sideways kick, since the layers pull apart there
+  param rib_w = 28 mm in 20..29 mm "Rib depth, front to back"
+  param rib_t = 6 mm in 5..7 mm "Rib thickness"
+
+  // The top of the flange is at 0. The probe's top end stops under the flange.
+  let soil = -(flange_t + above)
+  let neck_h = above - 8 mm
+  let x0 = box.stake_screw_x
+
+  sketch flange_plan on xy { outline = rect(74 mm, 34 mm, corner: 13 mm) }
+  flange = extrude(flange_plan, flange_t, down: true)
+
+  // A neck round the probe's electronics keeps rain off, down to 8 mm above the soil
+  sketch neck_plan on xy { outline = rect(probe_w + 7 mm, 16 mm, corner: 3 mm) }
+  neck = extrude(neck_plan, flange_t + neck_h, down: true)
+
+  // Two cross-shaped blades, clear of the probe, carry the box instead of the probe
+  sketch blade_plan on xy {
+    fins = repeat(rect(14 mm, rib_t, corner: 1 mm), at: [[-x0, 0], [x0, 0]])
+    ribs = repeat(rect(rib_t, rib_w, corner: 1 mm), at: [[-x0, 0], [x0, 0]])
+    outline = round(fins + ribs, 0.9 mm)
+  }
+  blades = extrude(blade_plan, -soil + deep, down: true)
+  // Webs tie the blades to the neck
+  sketch web_plan on xy { outline = repeat(rect(12 mm, 4 mm), at: [[-x0 + 7 mm, 0], [x0 - 7 mm, 0]]) }
+  webs = extrude(web_plan, flange_t + neck_h, down: true)
+  // Solid roots for the screws
+  sketch root_plan on xy { outline = repeat(circle(d: 10 mm), at: [[-x0, 0], [x0, 0]]) }
+  roots = extrude(root_plan, 18 mm, down: true)
+
+  // Points, so it goes in easily
+  let tip = soil - deep
+  sketch point_front on xz {
+    left_a = polygon([[-x0 - 8 mm, tip + 28 mm], [-x0 - 7 mm, tip + 28 mm], [-x0 - 2 mm, tip], [-x0 - 2 mm, tip - 1 mm], [-x0 - 8 mm, tip - 1 mm]])
+    left_b = mirror(left_a, across: y, at: -x0)
+    outline = left_a + left_b + mirror(left_a + left_b, across: y)
+  }
+  points_front = cut(point_front)
+  sketch point_side on yz {
+    side = polygon([[-rib_w / 2 - 1 mm, tip + 30 mm], [-rib_w / 2, tip + 30 mm], [-2 mm, tip], [-2 mm, tip - 1 mm], [-rib_w / 2 - 1 mm, tip - 1 mm]])
+    outline = side + mirror(side, across: y)
+  }
+  points_side = cut(point_side)
+
+  // Room for the probe's parts and its plug
+  sketch throat_plan on xy { opening = rect(probe_w - 4.5 mm, 11 mm, corner: 2 mm) }
+  throat = cut(throat_plan)
+  // Slots for the probe's edges. They stop under the flange.
+  sketch slot_plan on xy(-flange_t) { slots = rect(probe_w + 2 * grip, probe_t + grip) }
+  slots = cut(slot_plan, depth: neck_h + 1 mm)
+
+  root_fillet = fillet(edges(flange.bottom, blades, concave), 2 mm)
+
+  screws = hole(flange.top, at: [[-x0, 0], [x0, 0]], d: 2.6 mm, depth: 15 mm)
+
+  frame seat = place(flange.top, at: [0, 0])
+  frame print_bed = place(flange.top, at: [0, 0])
+  frame probe_stop = place(origin: [0, 0, -flange_t], z: [0, 0, 1])
+}

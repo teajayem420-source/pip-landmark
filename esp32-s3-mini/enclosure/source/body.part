@@ -1,0 +1,119 @@
+partdown 3
+part "Box" {
+  material "PETG"
+  color "#efe7d6"
+  made by print(walls: 3, infill: 25)
+  or made by print(walls: 3, infill: 25), material "ASA" (density: 1070 kg/m3)
+
+  // rough: garden light cells differ. Measure yours: these two sizes set the box and the lid.
+  param cell_w = 40 mm in 25..46 mm "Solar cell width"
+  param cell_l = 40 mm in 25..43 mm "Solar cell length"
+  param tilt = 35 deg in 25..40 deg "Lid slope"
+  // rough: single AA holders are usually about 58 x 17 mm, but sellers' differ.
+  param holder_l = 59 mm in 55..62 mm "AA holder length, with room"
+  param holder_w = 17.5 mm in 16..18 mm "AA holder width, with room"
+  // why: 34.5 x 25.6 is the board size in the watering timer's case. A smaller S3-Zero fits in the same bay on tape.
+  param board_l = 34.5 mm in 23..36 mm "Board length"
+  param board_w = 25.6 mm in 18..26 mm "Board width"
+  param inner_d = 56 mm in 56..64 mm "Inside depth"
+  param wall = 2.4 mm in 2..3.2 mm "Walls"
+  param floor_t = 3 mm in 2.4..4 mm "Floor"
+  param mid_h = 43.5 mm in 43..55 mm "Height at the middle"
+  param stake_screw_x = 25 mm in 24..27 mm "Stake screws, from the middle"
+
+  // The box grows if three cells need more room side by side.
+  let inner_w = max(132 mm, 3 * cell_w + 12 mm)
+  let outer_w = inner_w + 2 * wall
+  let outer_d = inner_d + 2 * wall
+  let c = cos(tilt)
+  let s = sin(tilt)
+  // Screws that hold the lid, measured along the slope from the middle
+  let low_screw = -(inner_d / 2 / c - 4.2 mm)
+  let high_screw = inner_d / 2 / c - 6.5 mm
+
+  sketch plan on xy { outline = rect(outer_w, outer_d, corner: 5 mm) }
+  block = extrude(plan, 85 mm)
+  // Hollow, open at the top
+  sketch inside_plan on xy(85 mm) { outline = rect(inner_w, inner_d, corner: 2.6 mm) }
+  inside = cut(inside_plan, depth: 85 mm - floor_t)
+
+  // Post for the low lid screw. It widens downward, so it prints without support.
+  sketch low_post_plan on yz(-5 mm) {
+    outline = polygon([[-inner_d / 2 - 1 mm, 1 mm], [(low_screw + 5.5 mm) * c + 11 mm * s, 1 mm], [(low_screw + 5.5 mm) * c + 11 mm * s, mid_h + (low_screw + 5.5 mm) * s - 11 mm * c], [(low_screw + 5.5 mm) * c, mid_h + (low_screw + 5.5 mm) * s], [-inner_d / 2 - 1 mm, mid_h + (low_screw + 5.5 mm) * s]])
+  }
+  low_post = extrude(low_post_plan, 10 mm)
+  // Post for the high lid screw. It leans out of the back wall, so it prints without support.
+  frame high_seat = place(origin: [0, high_screw * c + 17 mm * s, mid_h + high_screw * s - 17 mm * c], z: [0, -s, c], x: [1, 0, 0])
+  sketch high_post_plan on high_seat { outline = circle(d: 8.5 mm) }
+  high_post = extrude(high_post_plan, 19 mm)
+  outside_trim = cut(plan, outside: true)
+
+  // The slope that the lid sits on
+  sketch slope_plan on yz {
+    above = polygon([[-60 mm, mid_h - 60 mm * s / c], [60 mm, mid_h + 60 mm * s / c], [60 mm, 200 mm], [-60 mm, 200 mm]])
+  }
+  slope = cut(slope_plan)
+
+  // Low ribs that keep the three AA holders in place
+  sketch rib_plan on xy(floor_t - 0.5 mm) {
+    front_ribs = repeat(rect(34 mm, 1.6 mm), at: [[-40 mm, -inner_d / 2 + holder_w + 0.9 mm], [40 mm, -inner_d / 2 + holder_w + 0.9 mm]])
+    back_rib = rect(34 mm, 1.6 mm, center: [-40 mm, inner_d / 2 - holder_w - 0.9 mm])
+    back_stop = rect(1.6 mm, 9 mm, center: [-inner_w / 2 + holder_l + 0.9 mm, inner_d / 2 - 9 mm])
+    outline = front_ribs + back_rib + back_stop
+  }
+  ribs = extrude(rib_plan, 5.5 mm)
+
+  // Rails lift the board off the floor, to leave room for solder joints under it
+  let board_x = inner_w / 2 - 0.6 mm - board_l / 2
+  let board_y = inner_d / 2 - 0.6 mm - board_w / 2
+  sketch rail_plan on xy(floor_t - 0.5 mm) {
+    rails = repeat(rect(board_l - 8 mm, 3 mm), at: [[board_x, board_y - 5 mm], [board_x, board_y + 5 mm]])
+  }
+  rails = extrude(rail_plan, 3.5 mm)
+  // Corner fences for the board. The USB end stays open, toward the middle.
+  sketch fence_plan on xy(floor_t - 0.5 mm) {
+    ring = rect(board_l + 4 mm, board_w + 4 mm, center: [board_x, board_y]) - rect(board_l + 0.7 mm, board_w + 0.7 mm, center: [board_x, board_y])
+    gap_x = rect(board_l - 12 mm, board_w + 20 mm, center: [board_x, board_y])
+    gap_y = rect(board_l + 20 mm, 15 mm, center: [board_x, board_y])
+    room = rect(inner_w + 1 mm, inner_d + 1 mm)
+    outline = (ring - gap_x - gap_y) & room
+  }
+  fence = extrude(fence_plan, 7 mm)
+
+  // The probe's plug comes up here from the stake
+  sketch wire_plan on xy { opening = rect(18.5 mm, 11 mm, corner: 2 mm) }
+  wire_opening = cut(wire_plan)
+  // Shallow recess in the back wall that marks where the soil-power version's timer board is taped.
+  // It clears the USB plug below it and the lid screw's post beside it.
+  sketch timer_plan on xz(-inner_d / 2) { spot = rect(20 mm, 20 mm, center: [19 mm, 31 mm]) }
+  timer_spot = cut(timer_plan, depth: 0.6 mm)
+
+  // Two screws into the stake
+  stake_screws = hole(block.bottom, at: [[-stake_screw_x, 0], [stake_screw_x, 0]], d: 3.4 mm)
+  // Water that gets in, or condenses, drains here. Too small for most insects.
+  drains = hole(block.bottom, at: [[-inner_w / 2 + 3.5 mm, 0], [inner_w / 2 - 3.5 mm, 3 mm]], d: 2 mm)
+
+  // Pilot holes for M3 screws, square to the lid
+  frame rim = place(origin: [0, 0, mid_h], z: [0, -s, c], x: [1, 0, 0])
+  lid_screws = hole(rim, at: [[0, low_screw], [0, high_screw]], d: 2.6 mm, depth: 9 mm)
+
+  // Pip looks out from the front
+  sketch face_plan on block.front {
+    eye_left = ellipse(3.6 mm, 5 mm, center: [-8 mm, 9 mm])
+    eye_right = ellipse(3.6 mm, 5 mm, center: [8 mm, 9 mm])
+    smile = stroke([-4 mm, 6.5 mm], arc([4 mm, 6.5 mm], through: [0, 3.8 mm]), width: 1.6 mm)
+  }
+  face = cut(face_plan, depth: 0.8 mm)
+  color face.floor "#4a4038"
+
+  foot_edge = chamfer(edges(block.bottom, block.sides), 0.8 mm)
+
+  frame under = place(block.bottom, at: [0, 0])
+  frame print_bed = place(block.bottom, at: [0, 0])
+  frame holder_seats = place(origin: [-inner_w / 2 + holder_l / 2 + 0.3 mm, -inner_d / 2 + holder_w / 2, floor_t], z: [0, 0, 1])
+  frame holder_seat_b = place(origin: [inner_w / 2 - holder_l / 2 - 0.3 mm, -inner_d / 2 + holder_w / 2, floor_t], z: [0, 0, 1])
+  frame holder_seat_c = place(origin: [-inner_w / 2 + holder_l / 2 + 0.3 mm, inner_d / 2 - holder_w / 2, floor_t], z: [0, 0, 1])
+  frame board_seat = place(origin: [board_x, board_y, floor_t + 3 mm], z: [0, 0, 1])
+  frame timer_seat = place(origin: [19 mm, inner_d / 2 + 0.6 mm, 31 mm], z: [0, -1, 0], x: [1, 0, 0])
+  frame screw_seats = axis(stake_screws, at: inside.floor)
+}

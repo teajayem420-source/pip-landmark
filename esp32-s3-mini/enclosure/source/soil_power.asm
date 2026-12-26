@@ -1,0 +1,30 @@
+partdown 3
+assembly "Soil-power probe" {
+  use box = part("body.part")
+  use lid = part("lid_plain.part")
+  use stake = part("stake.part")
+  use aa = part("battery.part", copies: 3)
+  use board = part("board.part")
+  use timer = part("timer.part")
+  use probe = part("probe.part")
+  use stake_screws = part("screw.part", length: 16 mm, copies: 2)
+  use lid_screws = part("screw.part", length: 10 mm, copies: 2)
+
+  frame soil_line = place(origin: [0, 0, 0], z: [0, 0, 1])
+  frame box_place = place(origin: [0, 0, 39 mm], z: [0, 0, -1], x: [1, 0, 0])
+  joint stand = fixed(box_place, box.under, same_way: true)
+  joint stake_on = fixed(box.under, stake.seat)
+  joint lid_on = fixed(box.rim, lid.seat)
+  joint aa_1 = fixed(box.holder_seats, aa[0].foot)
+  joint aa_2 = fixed(box.holder_seat_b, aa[1].foot)
+  joint aa_3 = fixed(box.holder_seat_c, aa[2].foot)
+  joint board_in = fixed(box.board_seat, board.foot)
+  joint timer_on = fixed(box.timer_seat, timer.foot)
+  joint probe_in = fixed(stake.probe_stop, probe.top, same_way: true)
+  joint screws_a = fixed(box.screw_seats, stake_screws.seat, same_way: true)
+  joint screws_b = fixed(lid.screw_seats, lid_screws.seat, same_way: true)
+  fit stake_threads = threaded(stake_screws, stake)
+  fit lid_threads = threaded(lid_screws, box)
+
+  check no_collisions()
+}

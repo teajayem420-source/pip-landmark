@@ -262,6 +262,10 @@ A zinc piece and a copper piece pushed into a potato make about 0.8 V. The energ
 - **Never eat a potato that has held the metals,** and keep them out of soil that grows food.
 - **A fair test:** use two pots of the same soil, not touching the ground or each other. Put the same size zinc and copper, the same distance apart, in each. In one pot, push the metals into a boiled potato and bury it. Connect a 1,000 ohm resistor across each pair, and write down the voltage once a day for 4 weeks. Power in mW is volts × volts, so 0.3 V is 0.09 mW. The one with more power at the end wins, not the one that starts best.
 
+### Printed case for options 3 and 4
+
+`esp32-s3-mini/enclosure` has a [3D-printed case](esp32-s3-mini/enclosure/README.md): one box and stake for both, with a solar lid for option 3 and a plain lid for option 4. Measure your parts before you print.
+
 ### Mixing options in one garden
 
 The timer keeps every Landmark in one list, so all four options work side by side. Give each its own number, from 1 to 40. Any board that extends WiFi, including `Pip_Extender`, must be 1 to 15. For now, each zone uses one Landmark.

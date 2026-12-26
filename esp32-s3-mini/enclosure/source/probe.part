@@ -1,0 +1,20 @@
+partdown 3
+part "Capacitive soil probe" {
+  use stake = part("stake.part")
+  bought
+  mass 6 g
+  color "#23262b"
+  // rough: stand-in for the common 98 x 23 mm probe
+  let len = 98 mm
+  let w = stake.probe_w
+  sketch plan on xz(-stake.probe_t / 2) {
+    outline = polygon([[-w / 2, 0], [w / 2, 0], [w / 2, -len + 10 mm], [0, -len], [-w / 2, -len + 10 mm]])
+  }
+  pcb = extrude(plan, stake.probe_t)
+  sketch parts_plan on pcb.front { chips = rect(10 mm, 20 mm, center: [0, -14 mm]) }
+  chips = extrude(parts_plan, 2 mm)
+  sketch plug_plan on xy { plug = rect(10 mm, 6 mm, center: [0, 0]) }
+  plug = extrude(plug_plan, 9 mm, from: -0.5 mm)
+  color plug "#f4f2ea"
+  frame top = place(origin: [0, 0, 0], z: [0, 0, 1])
+}

@@ -1,0 +1,53 @@
+partdown 3
+part "Plain lid" {
+  use box = part("body.part")
+  material "PETG"
+  color "#a3c4a0"
+  made by print(walls: 3, infill: 25)
+  or made by print(walls: 3, infill: 25), material "ASA" (density: 1070 kg/m3)
+
+  param plate_t = 2.4 mm in 2..3.2 mm "Lid plate"
+
+  // This is drawn as it prints: outside face down. +Y is the low, sunny end.
+  let c = cos(box.tilt)
+  let t = tan(box.tilt)
+  let skirt_h = 6 mm
+  let half_w = box.outer_w / 2 + 3.5 mm
+  let low_end = box.outer_d / 2 / c + skirt_h * t + 3.2 mm
+  let high_end = box.outer_d / 2 / c + 3.2 mm
+  let mid = (low_end - high_end) / 2
+
+  sketch plate_plan on xy { outline = rect(2 * half_w, low_end + high_end, center: [0, mid], corner: 9 mm) }
+  plate = extrude(plate_plan, plate_t)
+
+  // A skirt all round, so rain drips off clear of the box
+  sketch skirt_plan on xy { outline = rect(2 * half_w, low_end + high_end, center: [0, mid], corner: 9 mm) - rect(2 * half_w - 4 mm, low_end + high_end - 4 mm, center: [0, mid], corner: 7 mm) }
+  skirt = extrude(skirt_plan, plate_t + skirt_h)
+
+  // An inner lip that drops into the box and stops the lid from sliding. Open at the two screws.
+  let lip_w = box.inner_w - 0.8 mm
+  let lip_low = box.inner_d / 2 / c - 0.5 mm
+  let lip_high = -(box.inner_d / 2 / c - 0.5 mm - 4 mm * t)
+  sketch lip_plan on xy {
+    ring = rect(lip_w, lip_low - lip_high, center: [0, (lip_low + lip_high) / 2], corner: 2.4 mm) - rect(lip_w - 3.2 mm, lip_low - lip_high - 3.2 mm, center: [0, (lip_low + lip_high) / 2], corner: 1 mm)
+    screw_gap = rect(14 mm, 200 mm)
+    outline = ring - screw_gap
+  }
+  inner_lip = extrude(lip_plan, plate_t + 4 mm)
+
+  // Two M3 screws hold the lid down
+  screws = hole(plate.bottom, at: [[0, box.low_screw], [0, box.high_screw]], d: 3.5 mm)
+
+  // why: USB overcharges the batteries. Seen whenever the lid is off.
+  sketch warning_plan on xy(plate_t) {
+    first = text("BATTERIES OUT", height: 5 mm, font: bold, at: [-34 mm, -3 mm], align: center)
+    second = text("BEFORE USB", height: 5 mm, font: bold, at: [34 mm, -3 mm], align: center)
+  }
+  usb_warning = cut(warning_plan, depth: 0.6 mm)
+
+  rim_edge = chamfer(edges(plate.bottom, plate.sides), 0.8 mm)
+
+  frame seat = place(origin: [0, 0, plate_t], z: [0, 0, 1], x: [1, 0, 0])
+  frame print_bed = place(plate.bottom, at: [0, 0])
+  frame screw_seats = axis(screws, at: plate.bottom)
+}
