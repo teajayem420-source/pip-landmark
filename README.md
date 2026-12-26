@@ -2,7 +2,7 @@
 
 A small outdoor property guard that also switches a WiFi extender on and off. It watches for motion, sends alerts to your phone, and drops to Bluetooth only when its battery runs low.
 
-**Want a soil probe for the watering timer?** Use the [ESP32-S3 Mini version](#soil-probe-on-the-esp32-s3-mini). It also extends the WiFi, all on one board.
+**Want it all on one board, with a soil probe for the watering timer?** Use the [ESP32-S3 Mini version](#all-in-one-on-the-esp32-s3-mini).
 
 There are two versions of the guard code that do the same main job:
 
@@ -13,7 +13,7 @@ There are two versions of the guard code that do the same main job:
 
 `extender/Pip_Extender` goes on a third board, a classic ESP32, which carries the WiFi for either version.
 
-**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet. The ESP32-S3 Mini sketch builds for the Waveshare ESP32-S3-Zero (esp32 board package 4.0.0).
+**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet. The ESP32-S3 Mini sketch builds for the Waveshare ESP32-S3-Zero (esp32 board package 4.0.0), and its power cycle and alerts were tested in a simulation.
 
 ## What it does
 
@@ -44,41 +44,89 @@ Together they offer **one network name and password** and arrange themselves:
 - Up to 8 devices can join each extender, counting other extenders.
 - For the longest reach, use ESP32 boards with an outside antenna (such as the ESP32-WROOM-32U), mount them high, and keep each one in clear view of the next.
 
-## Soil probe on the ESP32-S3 Mini
+## All in one on the ESP32-S3 Mini
 
-`esp32-s3-mini/Pip_Landmark_S3` is for the Waveshare ESP32-S3 Mini (also sold as ESP32-S3-Zero), the same board as the watering timer. One board reads a soil sensor, reports it to the [watering timer](https://github.com/teajayem420-source/claude-buddy-pip-ol-pal/tree/main/watering-timer) over WiFi and extends the WiFi. It has no motion guard, phone alerts or Bluetooth.
+`esp32-s3-mini/Pip_Landmark_S3` puts everything on one Waveshare ESP32-S3 Mini (also sold as ESP32-S3-Zero), the same board as the watering timer:
 
-| Battery | WiFi extender | Soil reports |
+- Reads a soil sensor and reports it to the [watering timer](https://github.com/teajayem420-source/claude-buddy-pip-ol-pal/tree/main/watering-timer) over WiFi.
+- Extends the WiFi, with no second board.
+- Sends phone alerts for dry soil and a low battery.
+- Broadcasts battery, soil and solar readings over Bluetooth, in the same layout as the other versions.
+- Lights an LED when the solar panel is producing, and has a button for Bluetooth only.
+
+**Option 1** has no motion sensor. **Option 2** adds one, with motion alerts. The code is the same: set `MOTION_SENSOR` to `true` for option 2.
+
+### What runs when
+
+| Battery | What happens |
+|---|---|
+| 60% and up, or no battery fitted | Everything on, all the time. Soil report every minute |
+| 50-60% | Stays as it was |
+| 20-50% | Everything on for 10 minutes, then asleep for 20 |
+| 10-20% | One quick soil report every 30 minutes. No extender |
+| Below 10% | Asleep, to spare the battery |
+
+- **Every Landmark switches at the same moments,** at 0 and 30 minutes past the hour, so a line of extenders still works. They take the time from the internet, with no clock board. Expect them to match within several seconds.
+- Change `ON_MINUTES` and `OFF_MINUTES` for other times, the same on every board. Set `ALWAYS_CYCLE` to `true` to cycle even on a full battery.
+- While they sleep, the outdoor WiFi is gone and phones on it disconnect.
+- **Option 2 in the 20 minutes off:** motion wakes the board, which sends one alert and goes back to sleep. It then ignores motion for 5 minutes. Below 20% battery, motion isn't watched while it sleeps.
+- **The button turns WiFi off completely,** so the timer gets no soil readings. After 50 minutes, its zone stops watering by moisture.
+- The watering timer ignores readings over 50 minutes old. The normal gap is about 20 minutes, or 30 below 20% battery, so one missed turn can pause that zone's moisture watering for a short while.
+
+### Power
+
+**Soil power can't run this version,** even for 10 minutes in 30. These are estimates, not measurements:
+
+| | Average power | Compared with six soil pots (0.6 to 3 mW) |
 |---|---|---|
-| 60% and up, or no battery fitted | On | Every minute |
-| 50-60% | Stays as it was | Stays as it was |
-| 10-50% | Off | Every 20 minutes, asleep in between |
-| Below 10% | Off | None, to spare the battery |
+| Everything on, all the time | about 600 mW | 200 to 1,000 times too much |
+| 10 minutes on, 20 off | about 200 mW | 70 to 330 times too much |
+| One quick report every 30 minutes | about 5 to 10 mW | about 2 to 17 times too much |
 
-With `EXTEND_WIFI` set to `false` and a battery fitted, it always sleeps between reports, so it needs a much smaller solar panel.
+A solar panel and a battery close the gap. With about 4 hours of good sun a day, a 3 W panel should carry the 10 on, 20 off cycle, and a 10 W panel should keep everything on. A 3,000 mAh lithium cell should last about 2 days of cycling without sun. Go bigger for a shady spot or winter. The soil pots would add too little to be worth wiring in.
 
-**It needs solar and a battery, or a USB supply.** Soil power can't run its WiFi.
+### Parts and wiring, options 1 and 2
 
 | Connect | To the ESP32-S3 Mini |
 |---|---|
 | Soil sensor AOUT, plus a 1 megohm resistor to GND | GPIO 1 |
 | Soil sensor VCC | GPIO 4 (not 3V3, so it is off between readings) |
-| Soil sensor GND | GND |
 | Battery +, through a 100k / 100k divider, plus a 100 nF capacitor from the pin to GND | GPIO 2 |
+| Solar LED, with a 330 ohm resistor | GPIO 6 |
+| Button, other side to GND | GPIO 7 |
+| INA219 SDA / SCL | GPIO 8 / GPIO 9 |
+| INA219 VCC | 3V3 |
+| All GND pins | GND |
 | 5 V output of the solar charger board | 5V and GND |
+
+Solar wiring: panel + → INA219 VIN+ → VIN- → charger +. The INA219, LED and button are optional: leave them off and the rest still works. With no battery, set `HAS_BATTERY` to `false`.
 
 - Use a charger board with a **5 V output**. The 5V pad takes 3.7 to 6 V, and a lithium cell drops below that before it is empty.
 - Don't connect that 5 V supply and USB at the same time, unless you have checked that your charger board allows it.
 - Keep metal and wiring away from the small antenna at the end of the board.
-- Capacitive sensors draw a few milliamps, which GPIO 4 can supply. Don't run anything bigger from it.
+- Capacitive soil sensors draw a few milliamps, which GPIO 4 can supply. Don't run anything bigger from it.
 
-**Setting it up**
+### Extra for option 2: one motion sensor
+
+| Sensor | Power | OUT |
+|---|---|---|
+| HC-SR501 | 5V and GND | GPIO 5 |
+| AM312 (smaller) | 3V3 and GND | GPIO 5 |
+
+- Both give a 3.3 V signal, which is safe for the board.
+- On the HC-SR501, turn the time knob to its shortest setting.
+- Keep the sensor a few centimetres or more from the board's antenna, because WiFi can set it off.
+- It ignores motion for the first minute after power-on, while the sensor settles.
+
+### Setting it up
 
 1. In the timer's `config.h`, set `PROBE_KEY` to 16 or more random letters and numbers, and upload it to the timer.
 2. In `Pip_Landmark_S3.ino`, fill in your WiFi, the same `PROBE_KEY`, and the timer's number address. Reserve that address in your router so it doesn't change.
-3. Give every board its own `LANDMARK_NUMBER`. Boards running `Pip_Extender` count too.
-4. In the Arduino IDE, choose Waveshare ESP32-S3-Zero, upload, then press reset. For the next 10 minutes, it reports every 5 seconds.
-5. On the timer's page, open the zone's settings, choose that Landmark as its moisture probe, and save. Then calibrate it dry and wet.
+3. For phone alerts, set `ALERT_URL` to `https://ntfy.sh/` and a long, random topic, and subscribe to it in the ntfy app.
+4. Give every board its own `LANDMARK_NUMBER`. Boards running `Pip_Extender` count too.
+5. In the Arduino IDE, choose Waveshare ESP32-S3-Zero and **Partition Scheme: Minimal SPIFFS**, upload, then press reset. For the next 10 minutes, it reports every 5 seconds.
+6. On the timer's page, open the zone's settings, choose that Landmark as its moisture probe, and save. Then calibrate it dry and wet.
+7. For the dry soil alert, copy the dry and wet readings from the timer's page into `SOIL_DRY_MV` and `SOIL_WET_MV`, and upload again.
 
 **Before you trust it,** run one beside a wired probe for a few days. Connect the watering timer to your home WiFi, not to the outdoor network: the Landmarks can't reach it there.
 

@@ -1,14 +1,27 @@
-// Pip-Landmark soil probe and WiFi extender for the Waveshare ESP32-S3 Mini
-// (also sold as ESP32-S3-Zero). One board does both jobs:
+// Pip-Landmark for the Waveshare ESP32-S3 Mini (also sold as ESP32-S3-Zero).
+// One board does it all:
 //   - reads a soil moisture sensor and reports it to the watering timer
 //   - carries your WiFi further, the same way as Pip_Extender
-// Battery OK:  extends the WiFi all the time and reports every minute
-// Battery low: sleeps, and wakes every 20 minutes to report
+//   - sends phone alerts for dry soil and a low battery
+//   - broadcasts its battery, soil and solar readings over Bluetooth
+//   - option 2: with a motion sensor fitted, alerts you to motion too
+// Battery OK:       everything on, all the time
+// Battery low:      everything on for 10 minutes, then asleep for 20. Every
+//                   Landmark switches at the same moments, so a line of them
+//                   still carries the WiFi.
+// Battery very low: one quick report in each 30 minutes
 // Put the same sketch on every board. Only LANDMARK_NUMBER changes.
-// Needs "esp32 by Espressif" in the Arduino Boards Manager.
+// Needs "esp32 by Espressif" 4.0.0 or newer in the Arduino Boards Manager, and
+// Partition Scheme: Minimal SPIFFS.
 
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+#include <BLE.h>
+#include <Wire.h>
+#include <time.h>
+#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 #include <esp_system.h>
 
 // ---------- Your settings ----------
@@ -17,33 +30,64 @@ const int LANDMARK_NUMBER = 1;   // 1 to 15, different on every board, Pip_Exten
 const char HOME_WIFI_NAME[] = "your-wifi-name";          // 2.4 GHz WiFi
 const char HOME_WIFI_PASSWORD[] = "your-wifi-password";
 
-const bool EXTEND_WIFI = true;   // false = soil probe only
+const bool EXTEND_WIFI = true;   // false = don't share the WiFi
 // The one network that all the extenders offer. It needs a different name from
 // your home WiFi. The password needs 8 or more characters.
 const char SHARED_NAME[] = "your-wifi-name-outdoor";
 const char SHARED_PASSWORD[] = "your-shared-password";
 
 // The watering timer's number address, and the PROBE_KEY from its config.h.
-// Leave the key empty if this board should only extend the WiFi.
+// Leave the key empty for no soil reports.
 const char TIMER_ADDRESS[] = "192.168.1.50";
 const char PROBE_KEY[] = "";
 
-const bool HAS_BATTERY = true;   // false = always plugged in, no battery divider fitted
+// Phone alerts through the ntfy app, such as "https://ntfy.sh/" and a topic.
+// Anyone who knows the topic can read the alerts, so make it long and random.
+const char ALERT_URL[] = "";     // empty = no alerts
+
+// Soil readings in mV, dry in air and wet in water. The timer's page shows
+// them. Only Bluetooth and the dry soil alert use these. 0 = not measured yet.
+const int SOIL_DRY_MV = 0;
+const int SOIL_WET_MV = 0;
+const int SOIL_ALERT_PERCENT = 25;  // alert at or below this
+
+// Option 1: false, no motion sensor. Option 2: true, with an HC-SR501 or AM312.
+const bool MOTION_SENSOR = false;
+
+const bool HAS_BATTERY = true;   // false = no battery divider fitted
+
+// The shared cycle. Use the same numbers on every board. Together they must
+// divide a day evenly, as 30 minutes does.
+const int ON_MINUTES = 10;
+const int OFF_MINUTES = 20;
+const bool ALWAYS_CYCLE = false;  // true = cycle even when the battery is full
 
 // ---------- Pins (GPIO numbers printed on the board) ----------
 const int SOIL_PIN = 1;          // soil sensor AOUT, with 1 megohm to GND
 const int BATTERY_PIN = 2;       // battery through a 100k / 100k divider
 const int SOIL_POWER_PIN = 4;    // soil sensor VCC, so it is off between readings
+const int MOTION_PIN = 5;        // option 2 only: motion sensor OUT
+const int SOLAR_LED_PIN = 6;     // LED through a 330 ohm resistor
+const int BUTTON_PIN = 7;        // other side to GND: Bluetooth only, on or off
+const int SDA_PIN = 8;           // INA219 solar current sensor
+const int SCL_PIN = 9;
 
 // ---------- Behaviour ----------
-const int LOW_PERCENT = 50;            // below this: stop extending, sleep between reports
-const int RESUME_PERCENT = 60;         // back above this: extend again
+const int LOW_PERCENT = 50;            // below this: cycle
+const int RESUME_PERCENT = 60;         // back above this: always on again
+const int SAVER_PERCENT = 20;          // below this: one quick report each cycle
 const int EMPTY_PERCENT = 10;          // below this: sleep only, to spare the battery
+const int SOLAR_ON_MA = 20;            // solar counts as "producing" above this
 const unsigned long REPORT_MS = 60000;       // between reports while awake
 const unsigned long SETUP_REPORT_MS = 5000;  // the same, just after switching on
 const unsigned long SETUP_MS = 600000;       // how long that lasts: time to calibrate
-const unsigned long WAKE_MS = 45000;         // longest a wake-up may take to report
-const int SLEEP_MINUTES = 20;                // the timer ignores readings over 50 minutes old
+const unsigned long WAKE_MS = 45000;         // longest a quick report may take
+const unsigned long BURST_MS = 3000;         // shortest Bluetooth burst before sleep
+const unsigned long ALERT_GAP_MS = 60000;    // shortest time between two alerts
+const unsigned long MOTION_HOLD_MS = 30000;  // how long Bluetooth keeps showing "motion"
+const unsigned long MOTION_WARMUP_MS = 60000;  // motion sensors give false alarms at power-up
+const long MOTION_REST_SECONDS = 300;  // asleep: after motion, ignore it for this long
+const long MOTION_OLD_SECONDS = 900;   // give up on a motion alert after this long
 
 const int GOOD_HOME_SIGNAL = -75;      // dBm: at or above this, use home WiFi
 const int MAX_HOPS = 4;                // longest chain of extenders
@@ -60,12 +104,28 @@ const unsigned long QUIET_MS = 60000;
 const int CURVE[][2] = {{3000, 0}, {3450, 10}, {3600, 20}, {3680, 30}, {3740, 40}, {3800, 50},
                         {3870, 60}, {3950, 70}, {4030, 80}, {4100, 90}, {4200, 100}};
 
-RTC_DATA_ATTR bool extending = false;  // remembered through sleep, for the 50-60% gap
+const long CYCLE_SECONDS = (ON_MINUTES + OFF_MINUTES) * 60L;
+static_assert(ON_MINUTES >= 1 && OFF_MINUTES >= 1 && 1440 % (ON_MINUTES + OFF_MINUTES) == 0,
+              "ON_MINUTES + OFF_MINUTES must divide 1440 evenly");
 
-bool settingsOk = false, sharing = false, switchedOn = false;
+// These are remembered through sleep.
+RTC_DATA_ATTR bool charged = false;        // for the 50-60% gap
+RTC_DATA_ATTR bool bluetoothOnly = false;
+RTC_DATA_ATTR bool toldLow = false, toldDry = false;  // alerts already sent
+RTC_DATA_ATTR bool motionWaiting = false;  // motion alert still to send
+RTC_DATA_ATTR long motionTime = 0;
+RTC_DATA_ATTR int soilMv = -1;             // -1 = not read yet
+RTC_DATA_ATTR long reportedCycle = -1;
+
+bool settingsOk = false, sharing = false, switchedOn = false, extending = false;
+bool wifiOn = false, bluetoothOn = false;
 int battery = 255;                     // percent, 255 = no battery fitted
-unsigned long batteryAt = 0, reportAt = 0;
-bool triedReport = false, reported = false;
+int solarMa = 0;
+unsigned long checkedAt = 0, reportAt = 0, alertAt = 0, busyAt = 0;
+bool triedReport = false, triedAlert = false;
+bool motionShown = false;
+unsigned long motionAt = 0;
+volatile bool pressed = false, moved = false;
 
 uint8_t parent[6];
 int parentChannel = 0;
@@ -80,12 +140,18 @@ int averageMv(int pin) {
   return sum / 64;
 }
 
-int readSoilMv() {
+void readSoil() {
   digitalWrite(SOIL_POWER_PIN, HIGH);
   delay(1000);                         // let the sensor's output settle
-  int mv = averageMv(SOIL_PIN);
+  soilMv = averageMv(SOIL_PIN);
   digitalWrite(SOIL_POWER_PIN, LOW);
-  return mv;
+}
+
+// 255 = not measured, or the sensor reads far outside its dry and wet points.
+int soilPercent() {
+  long span = SOIL_DRY_MV - SOIL_WET_MV;
+  if (SOIL_WET_MV <= 0 || span < 300 || soilMv < SOIL_WET_MV - span / 5 || soilMv > SOIL_DRY_MV + span / 5) return 255;
+  return constrain((SOIL_DRY_MV - soilMv) * 100L / span, 0L, 100L);
 }
 
 int batteryPercent() {
@@ -100,12 +166,59 @@ int batteryPercent() {
   return 100;
 }
 
-void checkBattery() {
-  batteryAt = millis();
+bool writeSolar(uint16_t config) {
+  Wire.beginTransmission(0x40);
+  Wire.write((uint8_t)0x00);
+  Wire.write((uint8_t)(config >> 8));
+  Wire.write((uint8_t)config);
+  return Wire.endTransmission() == 0;
+}
+
+int readSolarMa() {
+  // INA219 shunt register: 10 uV per step across 0.1 ohm = 0.1 mA per step
+  Wire.beginTransmission(0x40);
+  Wire.write((uint8_t)0x01);
+  if (Wire.endTransmission() != 0 || Wire.requestFrom((uint8_t)0x40, (uint8_t)2) != 2) return 0;
+  int high = Wire.read(), low = Wire.read();
+  return max(0, (int16_t)(high << 8 | low) / 10);
+}
+
+void checkPower() {
+  checkedAt = millis();
   if (HAS_BATTERY) battery = batteryPercent();
-  if (!EXTEND_WIFI) extending = false;
-  else if (!HAS_BATTERY || battery >= RESUME_PERCENT) extending = true;
-  else if (battery < LOW_PERCENT) extending = false;   // 50-60%: stay as we are
+  if (!HAS_BATTERY || battery >= RESUME_PERCENT) charged = true;
+  else if (battery < LOW_PERCENT) charged = false;   // 50-60%: stay as we are
+  solarMa = readSolarMa();
+  digitalWrite(SOLAR_LED_PIN, solarMa >= SOLAR_ON_MA);
+}
+
+// ---------- The shared cycle ----------
+
+bool clockSet() { return time(nullptr) > 1735689600; }  // after 1 Jan 2025
+
+// Every Landmark gets the time from the internet, so all of them count the same
+// cycles. Until then, the count starts at switch-on. It carries on in sleep.
+long cycleNumber() { return time(nullptr) / CYCLE_SECONDS; }
+long cycleSecond() { return time(nullptr) % CYCLE_SECONDS; }
+
+// ---------- Bluetooth ----------
+
+void broadcast() {
+  if (!bluetoothOn) return;
+  // The same layout as the other Landmarks. 0xFFFF is the "testing" company ID.
+  // Then: battery %, soil %, motion 0/1, solar in steps of 10 mA.
+  // 255 = not fitted or not measured.
+  uint8_t data[4] = {(uint8_t)battery, (uint8_t)soilPercent(), motionShown, (uint8_t)min(255, solarMa / 10)};
+  BLEAdvertisementData advert;
+  advert.setFlags(BLEAdvFlag::GeneralDisc | BLEAdvFlag::BrEdrNotSupported);
+  advert.setName("Pip-Landmark");
+  advert.setManufacturerData(0xFFFF, data, sizeof data);
+  BLEAdvertising out = BLE.getAdvertising();
+  out.stop();
+  out.setType(BLEAdvType::NonConnectable);
+  out.setInterval(500, 500);
+  out.setAdvertisementData(advert);
+  out.start();
 }
 
 // ---------- WiFi link and extending. The same rules as Pip_Extender. ----------
@@ -181,7 +294,7 @@ void stopSharing(const char *why) {
 
 void updateLink() {
   unsigned long now = millis();
-  if (sharing && !extending) stopSharing("Battery low, stopped sharing");
+  if (sharing && !extending) stopSharing("Stopped sharing");
 
   if (WiFi.STA.connected() && WiFi.STA.hasIP()) {
     lastOnline = now;
@@ -210,16 +323,30 @@ void updateLink() {
   }
 }
 
+void setWifi(bool on) {
+  if (on == wifiOn) return;
+  wifiOn = on;
+  if (on) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(true);   // the chip needs this to share its one antenna with Bluetooth
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+    quietSince = millis();
+    lastTry = quietSince - SEARCH_MS;
+  } else {
+    if (sharing) stopSharing("Stopped sharing");
+    WiFi.disconnect();
+    WiFi.mode(WIFI_OFF);
+  }
+}
+
 // ---------- Reporting to the watering timer ----------
 
 // Returns true once the timer has the reading.
 bool sendReport() {
-  int mv = readSoilMv();
-  if (HAS_BATTERY) checkBattery();
   char body[96];
   // The last three bytes of the chip's own address let the timer notice two
   // boards that were given the same number.
-  snprintf(body, sizeof body, "n=%d&mv=%d&batt=%d&chip=%lu", LANDMARK_NUMBER, mv, battery,
+  snprintf(body, sizeof body, "n=%d&mv=%d&batt=%d&chip=%lu", LANDMARK_NUMBER, soilMv, battery,
            (unsigned long)(ESP.getEfuseMac() >> 24 & 0xFFFFFF));
   HTTPClient http;
   http.setConnectTimeout(3000);
@@ -230,7 +357,7 @@ bool sendReport() {
     http.addHeader("X-Probe-Key", PROBE_KEY);
     code = http.POST(body);
   }
-  Serial.printf("Soil %d mV, battery %d%%: ", mv, battery);
+  Serial.printf("Soil %d mV, battery %d%%: ", soilMv, battery);
   if (code == 200) Serial.println("the timer has it");
   else if (code > 0) Serial.printf("the timer said %d %s\n", code, http.getString().c_str());
   else Serial.println("the timer did not answer");
@@ -238,18 +365,115 @@ bool sendReport() {
   return code == 200;
 }
 
+// ---------- Phone alerts ----------
+
+bool sendAlert(const String &text) {
+  NetworkClientSecure client;
+  client.useBuiltinCACertBundle();     // so nobody can pose as the alert service
+  HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(8000);
+  int code = -1;
+  if (http.begin(client, ALERT_URL)) code = http.POST(text);
+  http.end();
+  Serial.printf("Alert \"%s\": %s\n", text.c_str(), code >= 200 && code < 300 ? "sent" : "failed");
+  return code >= 200 && code < 300;
+}
+
+// One alert when it happens, and none again until it has recovered.
+void updateAlerts() {
+  int soil = soilPercent();
+  bool low = HAS_BATTERY && battery < LOW_PERCENT;
+  bool dry = soil <= SOIL_ALERT_PERCENT;
+  if (HAS_BATTERY && battery >= RESUME_PERCENT) toldLow = false;
+  if (soil != 255 && soil >= SOIL_ALERT_PERCENT + 10) toldDry = false;
+  bool needLow = low && !toldLow, needDry = dry && !toldDry, needMotion = motionWaiting;
+  if (ALERT_URL[0] == 0 || !(needLow || needDry || needMotion) || !clockSet()) return;
+  if (triedAlert && millis() - alertAt < ALERT_GAP_MS) return;
+  triedAlert = true;
+  String text = String("Pip-Landmark ") + LANDMARK_NUMBER + ": ";
+  if (needMotion) text += "motion detected. ";
+  if (needLow) text += String("Battery low, ") + battery + "%. ";
+  if (needDry) text += String("Soil is dry, ") + soil + "%. ";
+  text.trim();
+  if (sendAlert(text)) {
+    if (needLow) toldLow = true;
+    if (needDry) toldDry = true;
+    if (needMotion) motionWaiting = false;
+  }
+  alertAt = millis();
+}
+
+// ---------- Option 2: motion ----------
+
+void ARDUINO_ISR_ATTR onMotion() { moved = true; }
+
+void updateMotion() {
+  if (moved) {
+    moved = false;
+    if (!(switchedOn && millis() < MOTION_WARMUP_MS)) {
+      if (!motionShown) Serial.println("Motion");
+      motionShown = true;
+      motionAt = millis();
+      motionWaiting = true;
+      motionTime = time(nullptr);
+      broadcast();
+    }
+  }
+  if (motionShown && millis() - motionAt > MOTION_HOLD_MS) motionShown = false;
+  if (bluetoothOnly || time(nullptr) - motionTime > MOTION_OLD_SECONDS) motionWaiting = false;
+}
+
+// ---------- Sleep ----------
+
 void goToSleep() {
-  Serial.printf("Sleeping for %d minutes\n", SLEEP_MINUTES);
+  long seconds = CYCLE_SECONDS - cycleSecond();
+  bool watch = MOTION_SENSOR && battery >= SAVER_PERCENT;
+  if (watch && (motionShown || digitalRead(MOTION_PIN) == HIGH)) {
+    // Somebody walking about would keep waking us, so rest first.
+    watch = false;
+    seconds = min(seconds, MOTION_REST_SECONDS);
+  }
+  if (watch) esp_sleep_enable_ext1_wakeup(1ULL << MOTION_PIN, ESP_EXT1_WAKEUP_ANY_HIGH);
+  Serial.printf("Sleeping for %ld seconds\n", seconds);
   Serial.flush();
-  WiFi.disconnect();
-  WiFi.mode(WIFI_OFF);
-  esp_sleep_enable_timer_wakeup(SLEEP_MINUTES * 60ULL * 1000000ULL);
+  digitalWrite(SOLAR_LED_PIN, LOW);
+  writeSolar(0x3998);                  // INA219 off
+  setWifi(false);
+  esp_sleep_enable_timer_wakeup(seconds * 1000000ULL);
+  if (digitalRead(BUTTON_PIN) == HIGH) {   // a stuck button must not keep us awake
+    rtc_gpio_pullup_en((gpio_num_t)BUTTON_PIN);
+    rtc_gpio_pulldown_dis((gpio_num_t)BUTTON_PIN);
+    esp_sleep_enable_ext0_wakeup((gpio_num_t)BUTTON_PIN, 0);
+  }
   esp_deep_sleep_start();
 }
 
+void ARDUINO_ISR_ATTR onButton() { pressed = true; }
+
+void updateButton() {
+  static unsigned long pressedAt = 0;
+  static bool first = true;
+  if (!pressed) return;
+  pressed = false;
+  if (!first && millis() - pressedAt < 500) return;   // the contacts bounce
+  first = false;
+  pressedAt = millis();
+  bluetoothOnly = !bluetoothOnly;
+  Serial.println(bluetoothOnly ? "Bluetooth only: on" : "Bluetooth only: off");
+}
+
 void setup() {
+  uint32_t causes = esp_sleep_get_wakeup_causes();
+  bool byButton = causes >> ESP_SLEEP_WAKEUP_EXT0 & 1, byMotion = causes >> ESP_SLEEP_WAKEUP_EXT1 & 1;
+  rtc_gpio_deinit((gpio_num_t)BUTTON_PIN);
+  rtc_gpio_deinit((gpio_num_t)MOTION_PIN);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  if (MOTION_SENSOR) pinMode(MOTION_PIN, INPUT_PULLDOWN);
   pinMode(SOIL_POWER_PIN, OUTPUT);
   digitalWrite(SOIL_POWER_PIN, LOW);
+  pinMode(SOLAR_LED_PIN, OUTPUT);
+  digitalWrite(SOLAR_LED_PIN, LOW);
   Serial.begin(115200);
 
   if (LANDMARK_NUMBER < 1 || LANDMARK_NUMBER > 15) {
@@ -266,36 +490,70 @@ void setup() {
   // Power-on and the reset button both start the 10 minutes of quick reports.
   // Waking from sleep and recovering from a weak battery don't.
   switchedOn = esp_reset_reason() == ESP_RST_POWERON;
-  checkBattery();
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setTimeOut(50);
+  if (writeSolar(0x399F)) delay(2);    // INA219 on, and its first reading
+  checkPower();
   if (HAS_BATTERY && battery < EMPTY_PERCENT) goToSleep();
+
+  pressed = byButton;
+  attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), onButton, FALLING);
+  moved = byMotion;
+  if (MOTION_SENSOR) attachInterrupt(digitalPinToInterrupt(MOTION_PIN), onMotion, RISING);
+  bluetoothOn = (bool)BLE.begin("Pip-Landmark");
+  if (!bluetoothOn) Serial.println("Bluetooth did not start");
+  if (soilMv < 0) readSoil();
+  broadcast();
 
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false);   // updateLink() does this itself
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  quietSince = millis();
-  lastTry = quietSince - SEARCH_MS;
 }
 
 void loop() {
   delay(200);
   if (!settingsOk) return;
-  if (HAS_BATTERY && millis() - batteryAt >= 10000) checkBattery();
+  updateButton();
+  if (MOTION_SENSOR) updateMotion();
+
+  if (millis() - checkedAt >= 5000) {
+    checkPower();
+    broadcast();
+  }
   if (HAS_BATTERY && battery < EMPTY_PERCENT) goToSleep();
 
-  updateLink();
-
+  // What should be running now?
   bool settingUp = switchedOn && millis() < SETUP_MS;
   if (!settingUp) switchedOn = false;   // millis() starts again after 49 days
-  bool online = WiFi.STA.connected() && WiFi.STA.hasIP();
-  bool reports = PROBE_KEY[0] != 0;
-  if (reports && online &&
-      (!triedReport || millis() - reportAt >= (settingUp || (HAS_BATTERY && !extending) ? SETUP_REPORT_MS : REPORT_MS))) {
-    triedReport = true;
-    reportAt = millis();
-    reported = sendReport();
-  }
+  bool saver = HAS_BATTERY && battery < SAVER_PERCENT;
+  bool onTime = cycleSecond() < ON_MINUTES * 60L;
+  bool running = !saver && ((charged && !ALWAYS_CYCLE) || onTime);
+  bool quickReport = saver && onTime && !bluetoothOnly && PROBE_KEY[0] != 0 && reportedCycle != cycleNumber();
+  // Asleep in the off time, motion wakes us just long enough to send the alert.
+  bool quickAlert = motionWaiting && ALERT_URL[0] != 0 && clockSet();
+  extending = EXTEND_WIFI && running && !bluetoothOnly;
+  if (running || settingUp) busyAt = millis();
 
-  // Not extending: one report, or 45 seconds of trying, then sleep.
-  if (HAS_BATTERY && !extending && !settingUp && (reported || !reports || millis() >= WAKE_MS)) goToSleep();
+  bool expired = millis() - busyAt >= WAKE_MS;
+  setWifi(!bluetoothOnly && (running || settingUp || ((quickReport || quickAlert) && !expired)));
+
+  if (wifiOn) updateLink();
+  bool online = wifiOn && WiFi.STA.connected() && WiFi.STA.hasIP();
+
+  if (!triedReport || millis() - reportAt >= (settingUp || saver ? SETUP_REPORT_MS : REPORT_MS)) {
+    // Read the soil without WiFi too, so Bluetooth stays up to date.
+    if (online || bluetoothOnly) {
+      triedReport = true;
+      reportAt = millis();
+      readSoil();
+      broadcast();
+      if (online && PROBE_KEY[0] != 0 && sendReport()) {
+        reportedCycle = cycleNumber();
+        quickReport = false;
+      }
+    }
+  }
+  if (online) updateAlerts();
+  if (!motionWaiting) quickAlert = false;
+
+  if (!running && !settingUp && (!(quickReport || quickAlert) || expired) && millis() - busyAt >= BURST_MS) goToSleep();
 }
