@@ -4,7 +4,9 @@
 //   - carries your WiFi further, the same way as Pip_Extender
 //   - sends phone alerts for dry soil and a low battery
 //   - broadcasts its battery, soil and solar readings over Bluetooth
-//   - option 2: with a motion sensor fitted, alerts you to motion too
+// Option 2 adds a motion sensor and motion alerts. Option 3 is a small probe for
+// garden light solar cells: one soil report every 20 minutes and nothing else.
+// Options 1 and 2:
 // Battery OK:       everything on, all the time
 // Battery low:      everything on for 10 minutes, then asleep for 20. Every
 //                   Landmark switches at the same moments, so a line of them
@@ -51,12 +53,21 @@ const int SOIL_DRY_MV = 0;
 const int SOIL_WET_MV = 0;
 const int SOIL_ALERT_PERCENT = 25;  // alert at or below this
 
-// Option 1: false, no motion sensor. Option 2: true, with an HC-SR501 or AM312.
-const bool MOTION_SENSOR = false;
+// 1 = everything except motion. 2 = the same, with an HC-SR501 or AM312 motion
+// sensor. 3 = small soil probe: no extender, Bluetooth, motion, button or solar light.
+const int OPTION = 1;
 
-const bool HAS_BATTERY = true;   // false = no battery divider fitted
+const bool HAS_BATTERY = true;   // false = no battery divider fitted. Option 3 needs one
+// LITHIUM = one 3.7 V cell. Option 3 only: NIMH_3 = three rechargeable NiMH
+// batteries in series, as from three garden lights. ALKALINE_3 = three
+// throwaway alkalines, which must never be charged.
+enum { LITHIUM, NIMH_3, ALKALINE_3 };
+const int BATTERY_TYPE = LITHIUM;
 
-// The shared cycle. Use the same numbers on every board. Together they must
+// Option 3: minutes between reports. Must divide 1440 evenly.
+const int PROBE_MINUTES = 20;
+
+// Options 1 and 2: the shared cycle. Use the same numbers on every board. Together they must
 // divide a day evenly, as 30 minutes does.
 const int ON_MINUTES = 10;
 const int OFF_MINUTES = 20;
@@ -73,15 +84,19 @@ const int SDA_PIN = 8;           // INA219 solar current sensor
 const int SCL_PIN = 9;
 
 // ---------- Behaviour ----------
-const int LOW_PERCENT = 50;            // below this: cycle
-const int RESUME_PERCENT = 60;         // back above this: always on again
+// NiMH stays at almost the same voltage until it is nearly empty.
+const int LOW_PERCENT = BATTERY_TYPE == NIMH_3 ? 20 : 50;        // below this: cycle, and send an alert
+const int RESUME_PERCENT = BATTERY_TYPE == NIMH_3 ? 40 : 60;     // back above this: always on again
 const int SAVER_PERCENT = 20;          // below this: one quick report each cycle
-const int EMPTY_PERCENT = 10;          // below this: sleep only, to spare the battery
+const int EMPTY_PERCENT = BATTERY_TYPE == ALKALINE_3 ? 30 : 10;  // below this: sleep only, to spare
+                                       // the battery. Option 3 can't run WiFi on less than about 3.4 V
 const int SOLAR_ON_MA = 20;            // solar counts as "producing" above this
 const unsigned long REPORT_MS = 60000;       // between reports while awake
 const unsigned long SETUP_REPORT_MS = 5000;  // the same, just after switching on
 const unsigned long SETUP_MS = 600000;       // how long that lasts: time to calibrate
-const unsigned long WAKE_MS = 45000;         // longest a quick report may take
+const unsigned long WAKE_MS = OPTION == 3 ? 25000 : 45000;  // longest a quick report may take
+const unsigned long REJOIN_MS = 6000;        // option 3: time to rejoin the same WiFi before searching
+const long PROBE_OFFSET = 300;               // option 3 wakes 5 minutes past, when cycling extenders are up
 const unsigned long BURST_MS = 3000;         // shortest Bluetooth burst before sleep
 const unsigned long ALERT_GAP_MS = 60000;    // shortest time between two alerts
 const unsigned long MOTION_HOLD_MS = 30000;  // how long Bluetooth keeps showing "motion"
@@ -100,11 +115,22 @@ const unsigned long SEARCH_MS = 15000; // time between searches
 // can't end up joined to each other with no way home.
 const unsigned long QUIET_MS = 60000;
 
-// Approximate resting voltage (in mV) to percent for a 3.7 V lithium-ion cell
-const int CURVE[][2] = {{3000, 0}, {3450, 10}, {3600, 20}, {3680, 30}, {3740, 40}, {3800, 50},
-                        {3870, 60}, {3950, 70}, {4030, 80}, {4100, 90}, {4200, 100}};
+// Approximate resting voltage (in mV) to percent, for each BATTERY_TYPE
+const int CURVES[3][11][2] = {
+  {{3000, 0}, {3450, 10}, {3600, 20}, {3680, 30}, {3740, 40}, {3800, 50},
+   {3870, 60}, {3950, 70}, {4030, 80}, {4100, 90}, {4200, 100}},
+  {{3000, 0}, {3450, 10}, {3570, 20}, {3645, 30}, {3690, 40}, {3735, 50},
+   {3780, 60}, {3825, 70}, {3885, 80}, {3975, 90}, {4125, 100}},
+  {{2700, 0}, {3000, 10}, {3240, 20}, {3420, 30}, {3540, 40}, {3660, 50},
+   {3780, 60}, {3900, 70}, {4050, 80}, {4275, 90}, {4650, 100}}};
 
-const long CYCLE_SECONDS = (ON_MINUTES + OFF_MINUTES) * 60L;
+const bool MOTION_SENSOR = OPTION == 2;
+const bool PROBE_ONLY = OPTION == 3;
+const long CYCLE_SECONDS = (PROBE_ONLY ? PROBE_MINUTES : ON_MINUTES + OFF_MINUTES) * 60L;
+static_assert(OPTION >= 1 && OPTION <= 3, "OPTION must be 1, 2 or 3");
+static_assert(!PROBE_ONLY || HAS_BATTERY, "Option 3 needs the battery divider");
+static_assert(PROBE_ONLY || BATTERY_TYPE == LITHIUM, "Options 1 and 2 need a lithium battery");
+static_assert(PROBE_MINUTES >= 10 && 1440 % PROBE_MINUTES == 0, "PROBE_MINUTES must be 10 or more and divide 1440 evenly");
 static_assert(ON_MINUTES >= 1 && OFF_MINUTES >= 1 && 1440 % (ON_MINUTES + OFF_MINUTES) == 0,
               "ON_MINUTES + OFF_MINUTES must divide 1440 evenly");
 
@@ -127,9 +153,10 @@ bool motionShown = false;
 unsigned long motionAt = 0;
 volatile bool pressed = false, moved = false;
 
-uint8_t parent[6];
-int parentChannel = 0;
-bool parentIsHome = true;
+// Remembered through sleep, so option 3 can rejoin without a search.
+RTC_DATA_ATTR uint8_t parent[6];
+RTC_DATA_ATTR int parentChannel = 0;
+RTC_DATA_ATTR bool parentIsHome = true;
 unsigned long lastOnline = 0, lastTry = 0, quietSince = 0;
 
 // ---------- Sensors ----------
@@ -155,6 +182,7 @@ int soilPercent() {
 }
 
 int batteryPercent() {
+  const int (&CURVE)[11][2] = CURVES[BATTERY_TYPE];
   int mv = averageMv(BATTERY_PIN) * 2;
   if (mv <= CURVE[0][0]) return 0;
   for (int i = 1; i < 11; i++) {
@@ -188,6 +216,7 @@ void checkPower() {
   if (HAS_BATTERY) battery = batteryPercent();
   if (!HAS_BATTERY || battery >= RESUME_PERCENT) charged = true;
   else if (battery < LOW_PERCENT) charged = false;   // 50-60%: stay as we are
+  if (PROBE_ONLY) return;
   solarMa = readSolarMa();
   digitalWrite(SOLAR_LED_PIN, solarMa >= SOLAR_ON_MA);
 }
@@ -198,8 +227,9 @@ bool clockSet() { return time(nullptr) > 1735689600; }  // after 1 Jan 2025
 
 // Every Landmark gets the time from the internet, so all of them count the same
 // cycles. Until then, the count starts at switch-on. It carries on in sleep.
-long cycleNumber() { return time(nullptr) / CYCLE_SECONDS; }
-long cycleSecond() { return time(nullptr) % CYCLE_SECONDS; }
+long cycleClock() { return time(nullptr) - (PROBE_ONLY ? PROBE_OFFSET : 0) + CYCLE_SECONDS; }
+long cycleNumber() { return cycleClock() / CYCLE_SECONDS; }
+long cycleSecond() { return cycleClock() % CYCLE_SECONDS; }
 
 // ---------- Bluetooth ----------
 
@@ -328,10 +358,14 @@ void setWifi(bool on) {
   wifiOn = on;
   if (on) {
     WiFi.mode(WIFI_STA);
-    WiFi.setSleep(true);   // the chip needs this to share its one antenna with Bluetooth
+    WiFi.setSleep(!PROBE_ONLY);   // the chip needs sleep on to share its one antenna with Bluetooth
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
     quietSince = millis();
     lastTry = quietSince - SEARCH_MS;
+    if (PROBE_ONLY && parentChannel > 0) {
+      joinParent();
+      lastTry += REJOIN_MS;            // if that fails, search after this long
+    }
   } else {
     if (sharing) stopSharing("Stopped sharing");
     WiFi.disconnect();
@@ -438,10 +472,10 @@ void goToSleep() {
   Serial.printf("Sleeping for %ld seconds\n", seconds);
   Serial.flush();
   digitalWrite(SOLAR_LED_PIN, LOW);
-  writeSolar(0x3998);                  // INA219 off
+  if (!PROBE_ONLY) writeSolar(0x3998);  // INA219 off
   setWifi(false);
   esp_sleep_enable_timer_wakeup(seconds * 1000000ULL);
-  if (digitalRead(BUTTON_PIN) == HIGH) {   // a stuck button must not keep us awake
+  if (!PROBE_ONLY && digitalRead(BUTTON_PIN) == HIGH) {   // a stuck button must not keep us awake
     rtc_gpio_pullup_en((gpio_num_t)BUTTON_PIN);
     rtc_gpio_pulldown_dis((gpio_num_t)BUTTON_PIN);
     esp_sleep_enable_ext0_wakeup((gpio_num_t)BUTTON_PIN, 0);
@@ -490,19 +524,27 @@ void setup() {
   // Power-on and the reset button both start the 10 minutes of quick reports.
   // Waking from sleep and recovering from a weak battery don't.
   switchedOn = esp_reset_reason() == ESP_RST_POWERON;
-  Wire.begin(SDA_PIN, SCL_PIN);
-  Wire.setTimeOut(50);
-  if (writeSolar(0x399F)) delay(2);    // INA219 on, and its first reading
+  if (!PROBE_ONLY) {
+    Wire.begin(SDA_PIN, SCL_PIN);
+    Wire.setTimeOut(50);
+  }
+  if (!PROBE_ONLY && writeSolar(0x399F)) delay(2);    // INA219 on, and its first reading
   checkPower();
-  if (HAS_BATTERY && battery < EMPTY_PERCENT) goToSleep();
+  // Option 3: if starting WiFi pulled the voltage too low, wait for the next turn.
+  bool sagged = PROBE_ONLY && esp_reset_reason() == ESP_RST_BROWNOUT;
+  if (sagged || (HAS_BATTERY && battery < EMPTY_PERCENT)) goToSleep();
 
-  pressed = byButton;
-  attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), onButton, FALLING);
+  if (!PROBE_ONLY) {
+    pressed = byButton;
+    attachInterrupt(digitalPinToInterrupt(BUTTON_PIN), onButton, FALLING);
+  }
   moved = byMotion;
   if (MOTION_SENSOR) attachInterrupt(digitalPinToInterrupt(MOTION_PIN), onMotion, RISING);
-  bluetoothOn = (bool)BLE.begin("Pip-Landmark");
-  if (!bluetoothOn) Serial.println("Bluetooth did not start");
-  if (soilMv < 0) readSoil();
+  if (!PROBE_ONLY) {
+    bluetoothOn = (bool)BLE.begin("Pip-Landmark");
+    if (!bluetoothOn) Serial.println("Bluetooth did not start");
+  }
+  if (PROBE_ONLY || soilMv < 0) readSoil();   // before WiFi starts, to save power
   broadcast();
 
   WiFi.persistent(false);
@@ -524,8 +566,8 @@ void loop() {
   // What should be running now?
   bool settingUp = switchedOn && millis() < SETUP_MS;
   if (!settingUp) switchedOn = false;   // millis() starts again after 49 days
-  bool saver = HAS_BATTERY && battery < SAVER_PERCENT;
-  bool onTime = cycleSecond() < ON_MINUTES * 60L;
+  bool saver = PROBE_ONLY || (HAS_BATTERY && battery < SAVER_PERCENT);
+  bool onTime = PROBE_ONLY || cycleSecond() < ON_MINUTES * 60L;
   bool running = !saver && ((charged && !ALWAYS_CYCLE) || onTime);
   bool quickReport = saver && onTime && !bluetoothOnly && PROBE_KEY[0] != 0 && reportedCycle != cycleNumber();
   // Asleep in the off time, motion wakes us just long enough to send the alert.
@@ -544,7 +586,7 @@ void loop() {
     if (online || bluetoothOnly) {
       triedReport = true;
       reportAt = millis();
-      readSoil();
+      if (!PROBE_ONLY || settingUp) readSoil();
       broadcast();
       if (online && PROBE_KEY[0] != 0 && sendReport()) {
         reportedCycle = cycleNumber();
@@ -555,5 +597,6 @@ void loop() {
   if (online) updateAlerts();
   if (!motionWaiting) quickAlert = false;
 
-  if (!running && !settingUp && (!(quickReport || quickAlert) || expired) && millis() - busyAt >= BURST_MS) goToSleep();
+  if (!running && !settingUp && (!(quickReport || quickAlert) || expired) &&
+      (PROBE_ONLY || millis() - busyAt >= BURST_MS)) goToSleep();
 }
