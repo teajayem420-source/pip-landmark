@@ -1,12 +1,15 @@
 # Pip-Landmark for Raspberry Pi Pico W (MicroPython)
 # Battery OK:  motion guard + WiFi alerts + ESP32 extender + Bluetooth
 # Battery low: motion guard over Bluetooth only
+# Soil power:  every Pip-Landmark wakes at the same moment, every 20 minutes,
+#              for one short Bluetooth burst
 
 import struct
 import time
 
 import bluetooth
 import network
+import ntptime
 import requests
 from machine import ADC, I2C, Pin
 
@@ -22,6 +25,7 @@ ALERT_GAP_S = 60      # shortest time between two phone alerts
 MOTION_HOLD_S = 30    # how long Bluetooth keeps showing "motion"
 PIR_WARMUP_S = 60     # motion sensors give false alarms at power-up
 SOLAR_ON_MA = 20      # solar counts as "producing" above this
+WAKE_MINUTES = 20     # soil power: wake at :00, :20 and :40 (must divide 60)
 
 # Raw soil sensor readings: measure yours in dry air and in water.
 SOIL_DRY = 52000
@@ -30,13 +34,12 @@ SOIL_WET = 22000
 # ---------- Pins ----------
 pir = Pin(16, Pin.IN, Pin.PULL_DOWN)        # motion sensor output (3.3 V max)
 button = Pin(14, Pin.IN, Pin.PULL_UP)       # forces Bluetooth-only on or off
-timer_done = Pin(15, Pin.OUT, value=0)      # TPL5110 DONE, through 10k
 extender = Pin(13, Pin.OUT, value=0)        # ESP32 load switch
 soil_adc = ADC(26)
 battery_adc = ADC(27)                       # battery through 100k / 100k divider
 
 solar_led = Pin(12, Pin.OUT, value=0)       # LED through a 330 ohm resistor
-i2c = I2C(0, sda=Pin(4), scl=Pin(5), freq=100000)  # INA219 solar sensor
+i2c = I2C(0, sda=Pin(4), scl=Pin(5), freq=100000)  # INA219 and DS3231 clock
 
 # Approximate resting voltage to percent for a 3.7 V lithium-ion cell
 CURVE = ((3.00, 0), (3.45, 10), (3.60, 20), (3.68, 30), (3.74, 40),
@@ -82,6 +85,45 @@ def solar_ma():
         return 0
 
 
+def bcd(number):
+    return (number // 10) << 4 | number % 10
+
+
+def clock_minute():
+    raw = i2c.readfrom_mem(0x68, 0x01, 1)[0]
+    return (raw >> 4) * 10 + (raw & 15)
+
+
+def arm_clock():
+    # Sets the DS3231 to pull INT low at the next shared wake-up, then clears
+    # the current alarm. On soil power, clearing it switches us off.
+    try:
+        minute = (clock_minute() // WAKE_MINUTES + 1) * WAKE_MINUTES % 60
+        # Match seconds and minutes only. If a wake-up is missed because power
+        # ran out, the alarm comes round again an hour later.
+        i2c.writeto_mem(0x68, 0x07, bytes([0, bcd(minute), 0x80, 0x80]))
+        i2c.writeto_mem(0x68, 0x0E, b"\x45")    # alarm 1, also on coin cell
+        i2c.writeto_mem(0x68, 0x0F, b"\x00")
+    except OSError:
+        print("Clock not found (only needed for soil power)")
+
+
+def set_clock():
+    # Internet time is the same everywhere, so every clock set this way agrees.
+    try:
+        ntptime.settime()
+        now = time.gmtime()
+        i2c.writeto_mem(0x68, 0x00, bytes([
+            bcd(now[5]), bcd(now[4]), bcd(now[3]), now[6] + 1,
+            bcd(now[2]), bcd(now[1]), bcd(now[0] % 100)]))
+    except Exception as error:
+        print("Clock not set:", error)
+        return False
+    arm_clock()
+    print("Clock set")
+    return True
+
+
 def advertise(battery, soil, motion, solar):
     name = b"Pip-Landmark"
     # 0xFFFF is the "testing" company ID. Then: battery %, soil %,
@@ -113,10 +155,9 @@ ble.active(True)
 advertise(battery_percent(), soil_percent(), False, solar_ma())
 time.sleep(3)
 
-# On soil power, the timer cuts the power here. On solar, we carry on.
-timer_done.on()
-time.sleep_ms(100)
-timer_done.off()
+# On soil power, this switches us off until the next shared wake-up.
+# On solar, we carry on.
+arm_clock()
 time.sleep(1)
 
 started = time.ticks_ms()
@@ -129,6 +170,8 @@ last_motion = None
 last_alert = None
 last_connect = None
 last_advert = None
+last_sync = None
+sync_gap_s = 0
 button_was_down = False
 
 while True:
@@ -186,5 +229,9 @@ while True:
             if send_alert("Pip-Landmark: motion detected"):
                 alert_waiting = False
             last_alert = time.ticks_ms()
+        elif last_sync is None or seconds_since(last_sync) >= sync_gap_s:
+            # Once a day, or every 10 minutes until it works
+            sync_gap_s = 86400 if set_clock() else 600
+            last_sync = time.ticks_ms()
 
     time.sleep_ms(50)
