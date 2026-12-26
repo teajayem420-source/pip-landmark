@@ -2,6 +2,8 @@
 
 A small outdoor property guard that also switches a WiFi extender on and off. It watches for motion, sends alerts to your phone, and drops to Bluetooth only when its battery runs low.
 
+**Want it all on one board, with a soil probe for the watering timer?** Use the [ESP32-S3 Mini version](#all-in-one-on-the-esp32-s3-mini).
+
 There are two versions of the guard code that do the same main job:
 
 | Folder | Board | Language |
@@ -11,7 +13,7 @@ There are two versions of the guard code that do the same main job:
 
 `extender/Pip_Extender` goes on a third board, a classic ESP32, which carries the WiFi for either version.
 
-**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet.
+**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet. The ESP32-S3 Mini sketch builds for the Waveshare ESP32-S3-Zero (esp32 board package 4.0.0), and its power cycle and alerts were tested in a simulation.
 
 ## What it does
 
@@ -41,6 +43,161 @@ Together they offer **one network name and password** and arrange themselves:
 - Devices on the outdoor network can use the internet and reach your home network, but home devices can't start a connection to them.
 - Up to 8 devices can join each extender, counting other extenders.
 - For the longest reach, use ESP32 boards with an outside antenna (such as the ESP32-WROOM-32U), mount them high, and keep each one in clear view of the next.
+
+## All in one on the ESP32-S3 Mini
+
+`esp32-s3-mini/Pip_Landmark_S3` puts everything on one Waveshare ESP32-S3 Mini (also sold as ESP32-S3-Zero), the same board as the watering timer:
+
+- Reads a soil sensor and reports it to the [watering timer](https://github.com/teajayem420-source/claude-buddy-pip-ol-pal/tree/main/watering-timer) over WiFi.
+- Extends the WiFi, with no second board.
+- Sends phone alerts for dry soil and a low battery.
+- Broadcasts battery, soil and solar readings over Bluetooth, in the same layout as the other versions.
+- Lights an LED when the solar panel is producing, and has a button for Bluetooth only.
+
+Choose one with the `OPTION` setting. The code is the same for all three.
+
+| Option | What it is |
+|---|---|
+| 1 | Everything above, with no motion sensor |
+| 2 | The same, plus a motion sensor and motion alerts |
+| 3 | [A small soil probe](#option-3-small-soil-probe) built from three garden lights. No extender, Bluetooth, button or solar light |
+
+The next sections are for options 1 and 2.
+
+### What runs when
+
+| Battery | What happens |
+|---|---|
+| 60% and up, or no battery fitted | Everything on, all the time. Soil report every minute |
+| 50-60% | Stays as it was |
+| 20-50% | Everything on for 10 minutes, then asleep for 20 |
+| 10-20% | One quick soil report every 30 minutes. No extender |
+| Below 10% | Asleep, to spare the battery |
+
+- **Every Landmark switches at the same moments,** at 0 and 30 minutes past the hour, so a line of extenders still works. They take the time from the internet, with no clock board. Expect them to match within several seconds.
+- Change `ON_MINUTES` and `OFF_MINUTES` for other times, the same on every board. Set `ALWAYS_CYCLE` to `true` to cycle even on a full battery.
+- While they sleep, the outdoor WiFi is gone and phones on it disconnect.
+- **Option 2 in the 20 minutes off:** motion wakes the board, which sends one alert and goes back to sleep. It then ignores motion for 5 minutes. Below 20% battery, motion isn't watched while it sleeps.
+- **The button turns WiFi off completely,** so the timer gets no soil readings. After 50 minutes, its zone stops watering by moisture.
+- The watering timer ignores readings over 50 minutes old. The normal gap is about 20 minutes, or 30 below 20% battery, so one missed turn can pause that zone's moisture watering for a short while.
+
+### Power
+
+**Soil power can't run this version,** even for 10 minutes in 30. These are estimates, not measurements:
+
+| | Average power | Compared with six soil pots (0.6 to 3 mW) |
+|---|---|---|
+| Everything on, all the time | about 600 mW | 200 to 1,000 times too much |
+| 10 minutes on, 20 off | about 200 mW | 70 to 330 times too much |
+| One quick report every 30 minutes | about 5 to 10 mW | about 2 to 17 times too much |
+
+A solar panel and a battery close the gap. With about 4 hours of good sun a day, a 3 W panel should carry the 10 on, 20 off cycle, and a 10 W panel should keep everything on. A 3,000 mAh lithium cell should last about 2 days of cycling without sun. Go bigger for a shady spot or winter. The soil pots would add too little to be worth wiring in.
+
+### Parts and wiring, options 1 and 2
+
+| Connect | To the ESP32-S3 Mini |
+|---|---|
+| Soil sensor AOUT, plus a 1 megohm resistor to GND | GPIO 1 |
+| Soil sensor VCC | GPIO 4 (not 3V3, so it is off between readings) |
+| Battery +, through a 100k / 100k divider, plus a 100 nF capacitor from the pin to GND | GPIO 2 |
+| Solar LED, with a 330 ohm resistor | GPIO 6 |
+| Button, other side to GND | GPIO 7 |
+| INA219 SDA / SCL | GPIO 8 / GPIO 9 |
+| INA219 VCC | 3V3 |
+| All GND pins | GND |
+| 5 V output of the solar charger board | 5V and GND |
+
+Solar wiring: panel + → INA219 VIN+ → VIN- → charger +. The INA219, LED and button are optional: leave them off and the rest still works. With no battery, set `HAS_BATTERY` to `false`.
+
+- Use a charger board with a **5 V output that stays on at low load**. Power bank boards (such as ones with an IP5306 chip) switch off after about half a minute when the board sleeps, and it would never wake up.
+- Don't feed the lithium cell straight in for these options. The 5V pad takes 3.7 to 6 V, and a lithium cell drops below that before it is empty.
+- Don't connect that 5 V supply and USB at the same time, unless you have checked that your charger board allows it.
+- Keep metal and wiring away from the small antenna at the end of the board.
+- Capacitive soil sensors draw a few milliamps, which GPIO 4 can supply. Don't run anything bigger from it.
+
+### Extra for option 2: one motion sensor
+
+| Sensor | Power | OUT |
+|---|---|---|
+| HC-SR501 | 5V and GND | GPIO 5 |
+| AM312 (smaller) | 3V3 and GND | GPIO 5 |
+
+- Both give a 3.3 V signal, which is safe for the board.
+- On the HC-SR501, turn the time knob to its shortest setting.
+- Keep the sensor a few centimetres or more from the board's antenna, because WiFi can set it off.
+- It ignores motion for the first minute after power-on, while the sensor settles.
+
+### Option 3: small soil probe
+
+It wakes every 20 minutes, sends one soil reading and goes back to deep sleep. Set `OPTION` to 3.
+
+- **It fits the timer's 50-minute limit.** Readings are 20 minutes apart, or 40 if one is missed. Two missed in a row pause that zone's moisture watering.
+- It wakes at 5, 25 and 45 minutes past the hour. It must reach your home WiFi or an extender that is always on. If it can only reach Landmarks that are cycling, set `PROBE_MINUTES` to 30.
+- It still sends phone alerts for dry soil and a low battery, if you set `ALERT_URL`.
+
+**Standard build for each probe: the solar cells from three garden lights, and three AA NiMH rechargeables** of about 2,000 to 3,200 mAh. Leave the lights' own batteries, circuit boards and LEDs out. Set `BATTERY_TYPE` to `NIMH_3`.
+
+- **The label must say NiMH and 1.2 V.** Never use 1.5 V lithium rechargeables here. A solar cell wired straight to one is a fire risk.
+- Use three of the same make, size and age, and charge them fully in a normal charger first.
+- Three AAA NiMH of 600 mAh or more also work, but they don't last as long without sun. Lights with coin cells are no use for the battery, though their solar cells may do.
+
+
+![Wiring diagram for option 3 with three garden lights](esp32-s3-mini/option3-garden-lights.svg)
+
+1. **One set per light:** solar cell + → 1N5817 diode → battery +, with the diode's stripe toward the battery. Solar cell − → the same battery's −.
+2. **Join the batteries in a row:** battery 3 − to battery 2 +, and battery 2 − to battery 1 +. That makes about 3.6 V, or up to about 4.4 V while charging.
+3. **Power the board:** battery 3 + → **5V**. Battery 1 − → GND. No boost board is needed.
+4. **Capacitor:** 470 µF, 10 V, from 5V to GND, close to the board. Its − stripe goes to GND.
+5. **Battery reading:** battery 3 + → 100k → GPIO 2 → 100k → GND, with a 100 nF capacitor from GPIO 2 to GND.
+6. **Soil sensor:** VCC → GPIO 4, AOUT → GPIO 1, GND → GND, and a 1 megohm resistor from GPIO 1 to GND.
+
+- **Take the batteries out before you plug in USB.** USB power goes straight to the 5V pad and would overcharge them.
+- Keep the three solar cells' wires apart. Each cell sits at a different voltage, so joining them shorts a battery.
+- **Why leave the light boards out?** They exist to run the LED at night. We found no figures for what they drain with the LED removed, and a coil with no LED to feed can make voltage spikes. One diode does the only part of their job you need.
+- **Why no boost board?** The regulator on the S3 Mini needs at most 0.18 V of headroom at 300 mA, so it runs until the batteries are down to about 3.4 V. Waveshare lists 3.7 V as the lowest input, so the last part of the charge is outside its rating. If WiFi pulls the voltage too low, the board restarts, sleeps and tries again at the next turn.
+
+**Check your parts first.** Cheap lights can be too small. For each light:
+
+| What to check | How | Bare minimum | For winter too |
+|---|---|---|---|
+| Battery | Printed on it: NiMH, 1.2 V | 300 mAh | 2,000 mAh or more |
+| Solar cell voltage | Multimeter on DC volts, full sun, nothing connected | 2.1 V | 2.1 V |
+| Solar cell current | Multimeter on DC mA, straight across the cell, full sun | 20 mA | 70 mA |
+
+- **Never mix batteries.** A flat one in a row gets charged backwards by the others, and the board can't see that.
+- **Solar cell too small?** Put a second light's cell, with its own diode, across the same battery. Do the same for all three.
+- As an example, one [measured 38 mm cell](https://derctuo.github.io/notes/garden-light-panel.html) gave 2.1 V and 20 mA in full sun, and 2.5 V with nothing connected.
+- These have no charge controller, as in the lights themselves. Energizer advises no more than 1/40 of the capacity for constant charging, which is 80 mA for 3,200 mAh, 50 mA for 2,000 or 20 mA for 800. More than that wears the batteries out sooner.
+
+**How long it lasts.** I estimate 15 to 45 mAh a day. The range is wide because we have no figure for what the board draws asleep: I allowed 0.2 to 1 mA. Measure yours with a multimeter in series with the batteries. Weak WiFi adds to it.
+
+| Batteries | Lasts without sun |
+|---|---|
+| Three 3,200 mAh AA | 6 weeks to 4 months |
+| Three 2,000 mAh AA | 1 to 3 months |
+| Three 600 mAh AAA | 10 days to 1 month |
+| Three 300 mAh, as in some lights | 5 days to 2 weeks |
+
+To keep up, each cell needs to put in about 25 to 70 mAh a day. A 20 mA cell gives about 80 mAh on a day with 4 hours of full sun, but only about 20 mAh in dull winter weather. So small cells may not keep up in winter, but full 3,200 mAh AAs can cover much of it. Swap in a charged set when you get the low battery alert.
+
+**Other batteries**
+
+- **Best for winter: one protected lithium cell** (2,000 mAh, `BATTERY_TYPE` `LITHIUM`), with a proper charger that stops when full. Put the three solar cells in series → an [Adafruit bq24074 charger](https://learn.adafruit.com/adafruit-bq24074-universal-usb-dc-solar-charger-breakout) (5 to 10 V in) → its LOAD + to 5V. Measure the three first: they must stay under 10 V. Don't use a plain TP4056 board, because three cells can go above what it takes.
+- **No solar: three alkaline AAs** in a holder to 5V and GND (`ALKALINE_3`). About 1 to 3 months, then replace them. **Never connect solar cells to alkalines.** They can leak or burst.
+
+**Cold and heat:** neither NiMH nor lithium should be charged below 0°C, and nothing in these wirings stops that. Cover the solar cells in freezing weather. Keep the box out of direct sun.
+
+### Setting it up
+
+1. In the timer's `config.h`, set `PROBE_KEY` to 16 or more random letters and numbers, and upload it to the timer.
+2. In `Pip_Landmark_S3.ino`, fill in your WiFi, the same `PROBE_KEY`, and the timer's number address. Reserve that address in your router so it doesn't change.
+3. For phone alerts, set `ALERT_URL` to `https://ntfy.sh/` and a long, random topic, and subscribe to it in the ntfy app.
+4. Give every board its own `LANDMARK_NUMBER`. Boards running `Pip_Extender` count too.
+5. In the Arduino IDE, choose Waveshare ESP32-S3-Zero and **Partition Scheme: Minimal SPIFFS**, upload, then press reset. For the next 10 minutes, it reports every 5 seconds. Option 3 has to be calibrated in that time.
+6. On the timer's page, open the zone's settings, choose that Landmark as its moisture probe, and save. Then calibrate it dry and wet.
+7. For the dry soil alert, copy the dry and wet readings from the timer's page into `SOIL_DRY_MV` and `SOIL_WET_MV`, and upload again.
+
+**Before you trust it,** run one beside a wired probe for a few days. Connect the watering timer to your home WiFi, not to the outdoor network: the Landmarks can't reach it there.
 
 ## The shared 20-minute schedule on soil power
 
