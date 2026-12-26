@@ -6,6 +6,8 @@
 //   - broadcasts its battery, soil and solar readings over Bluetooth
 // Option 2 adds a motion sensor and motion alerts. Option 3 is a small probe for
 // garden light solar cells: one soil report every 20 minutes and nothing else.
+// Option 4 is the lowest power probe, for soil cells or plain AA batteries: a timer
+// board cuts its power between reports, and it sends them without joining WiFi.
 // Options 1 and 2:
 // Battery OK:       everything on, all the time
 // Battery low:      everything on for 10 minutes, then asleep for 20. Every
@@ -17,6 +19,9 @@
 // Partition Scheme: Minimal SPIFFS.
 
 #include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <Preferences.h>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <BLE.h>
@@ -25,9 +30,12 @@
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
+#include <driver/gpio.h>
+#include "probe_radio.h"
 
 // ---------- Your settings ----------
-const int LANDMARK_NUMBER = 1;   // 1 to 15, different on every board, Pip_Extender ones too
+const int LANDMARK_NUMBER = 1;   // Different on every board, Pip_Extender ones too.
+                                 // 1 to 15 if it extends WiFi, otherwise 1 to 40
 
 const char HOME_WIFI_NAME[] = "your-wifi-name";          // 2.4 GHz WiFi
 const char HOME_WIFI_PASSWORD[] = "your-wifi-password";
@@ -42,6 +50,8 @@ const char SHARED_PASSWORD[] = "your-shared-password";
 // Leave the key empty for no soil reports.
 const char TIMER_ADDRESS[] = "192.168.1.50";
 const char PROBE_KEY[] = "";
+// Option 4 only: TIMER_RADIO, as shown on the timer's page under "Moisture probe".
+const char TIMER_RADIO[] = "";   // such as "12:34:56:78:9A:BC"
 
 // Phone alerts through the ntfy app, such as "https://ntfy.sh/" and a topic.
 // Anyone who knows the topic can read the alerts, so make it long and random.
@@ -55,13 +65,15 @@ const int SOIL_ALERT_PERCENT = 25;  // alert at or below this
 
 // 1 = everything except motion. 2 = the same, with an HC-SR501 or AM312 motion
 // sensor. 3 = small soil probe: no extender, Bluetooth, motion, button or solar light.
+// 4 = the same, but its power is cut between reports, and it needs none of the WiFi settings.
 const int OPTION = 1;
 
-const bool HAS_BATTERY = true;   // false = no battery divider fitted. Option 3 needs one
-// LITHIUM = one 3.7 V cell. Option 3 only: NIMH_3 = three rechargeable NiMH
+const bool HAS_BATTERY = true;   // false = no battery divider fitted. Options 3 and 4 need one
+// LITHIUM = one 3.7 V cell. Options 3 and 4 only: NIMH_3 = three rechargeable NiMH
 // batteries in series, as from three garden lights. ALKALINE_3 = three
-// throwaway alkalines, which must never be charged.
-enum { LITHIUM, NIMH_3, ALKALINE_3 };
+// throwaway alkalines, which must never be charged. Option 4 only: CAPACITOR = a
+// supercapacitor charged by soil cells.
+enum { LITHIUM, NIMH_3, ALKALINE_3, CAPACITOR };
 const int BATTERY_TYPE = LITHIUM;
 
 // Option 3: minutes between reports. Must divide 1440 evenly.
@@ -82,6 +94,7 @@ const int SOLAR_LED_PIN = 6;     // LED through a 330 ohm resistor
 const int BUTTON_PIN = 7;        // other side to GND: Bluetooth only, on or off
 const int SDA_PIN = 8;           // INA219 solar current sensor
 const int SCL_PIN = 9;
+const int DONE_PIN = 10;         // option 4 only: DONE on the TPL5110 timer board
 
 // ---------- Behaviour ----------
 // NiMH stays at almost the same voltage until it is nearly empty.
@@ -115,21 +128,30 @@ const unsigned long SEARCH_MS = 15000; // time between searches
 // can't end up joined to each other with no way home.
 const unsigned long QUIET_MS = 60000;
 
+// Option 4: how long to try the channel that worked last time, and each other one.
+const unsigned long RADIO_TRY_MS = 400;
+const unsigned long RADIO_SEARCH_MS = 120;
+
 // Approximate resting voltage (in mV) to percent, for each BATTERY_TYPE
-const int CURVES[3][11][2] = {
+const int CURVES[4][11][2] = {
   {{3000, 0}, {3450, 10}, {3600, 20}, {3680, 30}, {3740, 40}, {3800, 50},
    {3870, 60}, {3950, 70}, {4030, 80}, {4100, 90}, {4200, 100}},
   {{3000, 0}, {3450, 10}, {3570, 20}, {3645, 30}, {3690, 40}, {3735, 50},
    {3780, 60}, {3825, 70}, {3885, 80}, {3975, 90}, {4125, 100}},
   {{2700, 0}, {3000, 10}, {3240, 20}, {3420, 30}, {3540, 40}, {3660, 50},
-   {3780, 60}, {3900, 70}, {4050, 80}, {4275, 90}, {4650, 100}}};
+   {3780, 60}, {3900, 70}, {4050, 80}, {4275, 90}, {4650, 100}},
+  {{3400, 0}, {3480, 10}, {3560, 20}, {3640, 30}, {3720, 40}, {3800, 50},
+   {3880, 60}, {3960, 70}, {4040, 80}, {4120, 90}, {4200, 100}}};
 
 const bool MOTION_SENSOR = OPTION == 2;
 const bool PROBE_ONLY = OPTION == 3;
+const bool POWER_CUT = OPTION == 4;
 const long CYCLE_SECONDS = (PROBE_ONLY ? PROBE_MINUTES : ON_MINUTES + OFF_MINUTES) * 60L;
-static_assert(OPTION >= 1 && OPTION <= 3, "OPTION must be 1, 2 or 3");
-static_assert(!PROBE_ONLY || HAS_BATTERY, "Option 3 needs the battery divider");
-static_assert(PROBE_ONLY || BATTERY_TYPE == LITHIUM, "Options 1 and 2 need a lithium battery");
+static_assert(OPTION >= 1 && OPTION <= 4, "OPTION must be from 1 to 4");
+static_assert(!(PROBE_ONLY || POWER_CUT) || HAS_BATTERY, "Options 3 and 4 need the battery divider");
+static_assert(PROBE_ONLY || POWER_CUT || BATTERY_TYPE == LITHIUM, "Options 1 and 2 need a lithium battery");
+static_assert(POWER_CUT || BATTERY_TYPE != CAPACITOR, "Only option 4 runs on a capacitor");
+static_assert(sizeof(PROBE_KEY) == 1 || (sizeof(PROBE_KEY) >= 17 && sizeof(PROBE_KEY) <= 65), "PROBE_KEY must be 16 to 64 characters");
 static_assert(PROBE_MINUTES >= 10 && 1440 % PROBE_MINUTES == 0, "PROBE_MINUTES must be 10 or more and divide 1440 evenly");
 static_assert(ON_MINUTES >= 1 && OFF_MINUTES >= 1 && 1440 % (ON_MINUTES + OFF_MINUTES) == 0,
               "ON_MINUTES + OFF_MINUTES must divide 1440 evenly");
@@ -167,9 +189,17 @@ int averageMv(int pin) {
   return sum / 64;
 }
 
+bool napWhileReading = false;           // option 4: doze meanwhile, to save power
+
 void readSoil() {
   digitalWrite(SOIL_POWER_PIN, HIGH);
-  delay(1000);                         // let the sensor's output settle
+  if (napWhileReading) {
+    gpio_sleep_sel_dis((gpio_num_t)SOIL_POWER_PIN);  // so the sensor stays on
+    esp_sleep_enable_timer_wakeup(1000000);
+    esp_light_sleep_start();
+  } else {
+    delay(1000);                       // let the sensor's output settle
+  }
   soilMv = averageMv(SOIL_PIN);
   digitalWrite(SOIL_POWER_PIN, LOW);
 }
@@ -458,6 +488,116 @@ void updateMotion() {
   if (bluetoothOnly || time(nullptr) - motionTime > MOTION_OLD_SECONDS) motionWaiting = false;
 }
 
+// ---------- Option 4: report by radio, then have the power cut ----------
+
+volatile int radioResult = 0;   // 0 = waiting, 1 = the timer has it, -1 = no answer
+
+void onRadioSent(const esp_now_send_info_t *, esp_now_send_status_t status) {
+  radioResult = status == ESP_NOW_SEND_SUCCESS ? 1 : -1;
+}
+
+bool readRadioAddress(uint8_t *to) {
+  return sscanf(TIMER_RADIO, "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &to[0], &to[1], &to[2], &to[3], &to[4], &to[5]) == 6;
+}
+
+// Repeats the message on one channel until the timer's radio confirms it.
+bool sendOnChannel(int channel, const uint8_t *to, const ProbeRadio &message, unsigned long tryMs) {
+  if (esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) != ESP_OK) return false;
+  unsigned long start = millis();
+  while (millis() - start < tryMs) {
+    radioResult = 0;
+    unsigned long sentAt = millis();
+    if (esp_now_send(to, (const uint8_t *)&message, sizeof message) == ESP_OK) {
+      while (radioResult == 0 && millis() - sentAt < 100) delay(1);
+    }
+    if (radioResult == 1) return true;
+    delay(3);
+  }
+  return false;
+}
+
+// Returns true once the timer's radio has the reading.
+bool sendRadioReport() {
+  ProbeRadio message = {{'P', 'L', 'P', '1'}, (uint8_t)LANDMARK_NUMBER, (uint8_t)battery, (uint16_t)soilMv,
+                        (uint32_t)(ESP.getEfuseMac() >> 24 & 0xFFFFFF), 0, {}};
+  // Flash memory keeps these while the power is off.
+  Preferences saved;
+  if (!saved.begin("probe")) return false;
+  int channel = saved.getUChar("channel", 0), misses = saved.getUChar("misses", 0);
+  message.count = saved.getUInt("count", 0) + 1;
+  if (!saved.putUInt("count", message.count)) return false;   // the timer refuses a number twice
+  probeRadioProof(message, PROBE_KEY, message.proof);
+
+  esp_now_peer_info_t timer = {};
+  readRadioAddress(timer.peer_addr);
+  timer.ifidx = WIFI_IF_STA;
+  WiFi.persistent(false);
+  bool sent = false;
+  int heardOn = channel;
+  if (WiFi.mode(WIFI_STA) && esp_now_init() == ESP_OK && esp_now_register_send_cb(onRadioSent) == ESP_OK &&
+      esp_now_add_peer(&timer) == ESP_OK) {
+    if (channel > 0) sent = sendOnChannel(channel, timer.peer_addr, message, RADIO_TRY_MS);
+    // The router may have moved to another channel. Searching takes far more power than a
+    // report, so do it on the second miss in a row, then on every third.
+    if (!sent && (channel == 0 || misses % 3 == 1)) {
+      for (heardOn = 1; heardOn <= 13; heardOn++) {
+        if (heardOn != channel && sendOnChannel(heardOn, timer.peer_addr, message, RADIO_SEARCH_MS)) {
+          sent = true;
+          break;
+        }
+      }
+    }
+  }
+  esp_now_deinit();
+  WiFi.mode(WIFI_OFF);
+  if (sent && heardOn != channel) saved.putUChar("channel", heardOn);
+  int missed = sent ? 0 : misses % 3 + 1;
+  if (missed != misses) saved.putUChar("misses", missed);
+  saved.end();
+  Serial.printf("Soil %d mV, battery %d%%: %s\n", soilMv, battery, sent ? "the timer's radio has it" : "the timer did not answer");
+  return sent;
+}
+
+// Asks the TPL5110 to cut our power. Only returns if it can't, as on USB.
+void cutPower() {
+  for (int i = 0; i < 5; i++) {
+    digitalWrite(DONE_PIN, HIGH);
+    delay(50);
+    digitalWrite(DONE_PIN, LOW);
+    delay(50);
+  }
+}
+
+void runPowerCut() {
+  uint8_t to[6];
+  if (LANDMARK_NUMBER < 1 || LANDMARK_NUMBER > 40) Serial.println("LANDMARK_NUMBER must be from 1 to 40");
+  else if (PROBE_KEY[0] == 0) Serial.println("Set PROBE_KEY");
+  else if (!readRadioAddress(to)) Serial.println("Set TIMER_RADIO, from the timer's page");
+  else settingsOk = true;
+
+  bool sagged = esp_reset_reason() == ESP_RST_BROWNOUT;
+  switchedOn = esp_reset_reason() == ESP_RST_POWERON;
+  battery = batteryPercent();
+  if (settingsOk && !sagged && battery >= EMPTY_PERCENT) {
+    napWhileReading = true;
+    readSoil();
+    sendRadioReport();
+  }
+  cutPower();
+  // Still on, so this is USB, or there is no timer board. Leave time to calibrate, then sleep.
+  napWhileReading = false;
+  while (settingsOk && !sagged && switchedOn && millis() < SETUP_MS) {
+    battery = batteryPercent();
+    if (battery < EMPTY_PERCENT) break;
+    readSoil();
+    sendRadioReport();
+    delay(SETUP_REPORT_MS);
+  }
+  if (!settingsOk) return;      // stay on, so the message above can be read
+  esp_sleep_enable_timer_wakeup(PROBE_MINUTES * 60000000ULL);
+  esp_deep_sleep_start();
+}
+
 // ---------- Sleep ----------
 
 void goToSleep() {
@@ -508,10 +648,16 @@ void setup() {
   digitalWrite(SOIL_POWER_PIN, LOW);
   pinMode(SOLAR_LED_PIN, OUTPUT);
   digitalWrite(SOLAR_LED_PIN, LOW);
+  if (POWER_CUT) {
+    pinMode(DONE_PIN, OUTPUT);
+    digitalWrite(DONE_PIN, LOW);
+    setCpuFrequencyMhz(80);     // less power, and still enough for the radio
+  }
   Serial.begin(115200);
+  if (POWER_CUT) return runPowerCut();
 
-  if (LANDMARK_NUMBER < 1 || LANDMARK_NUMBER > 15) {
-    Serial.println("LANDMARK_NUMBER must be from 1 to 15");
+  if (LANDMARK_NUMBER < 1 || LANDMARK_NUMBER > (EXTEND_WIFI && !PROBE_ONLY ? 15 : 40)) {
+    Serial.println("LANDMARK_NUMBER must be from 1 to 15, or up to 40 if it doesn't extend WiFi");
   } else if (EXTEND_WIFI && strcmp(HOME_WIFI_NAME, SHARED_NAME) == 0) {
     Serial.println("SHARED_NAME must differ from HOME_WIFI_NAME");
   } else if (EXTEND_WIFI && strlen(SHARED_PASSWORD) < 8) {
@@ -553,7 +699,7 @@ void setup() {
 
 void loop() {
   delay(200);
-  if (!settingsOk) return;
+  if (!settingsOk || POWER_CUT) return;
   updateButton();
   if (MOTION_SENSOR) updateMotion();
 

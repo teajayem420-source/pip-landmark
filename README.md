@@ -13,7 +13,7 @@ There are two versions of the guard code that do the same main job:
 
 `extender/Pip_Extender` goes on a third board, a classic ESP32, which carries the WiFi for either version.
 
-**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet. The ESP32-S3 Mini sketch builds for the Waveshare ESP32-S3-Zero (esp32 board package 4.0.0), and its power cycle and alerts were tested in a simulation.
+**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet. The ESP32-S3 Mini sketch builds for the Waveshare ESP32-S3-Zero (esp32 board package 4.0.0), and its power cycle, alerts and option 4 radio reports were tested in a simulation.
 
 ## What it does
 
@@ -54,13 +54,14 @@ Together they offer **one network name and password** and arrange themselves:
 - Broadcasts battery, soil and solar readings over Bluetooth, in the same layout as the other versions.
 - Lights an LED when the solar panel is producing, and has a button for Bluetooth only.
 
-Choose one with the `OPTION` setting. The code is the same for all three.
+Choose one with the `OPTION` setting. The code is the same for all four.
 
 | Option | What it is |
 |---|---|
 | 1 | Everything above, with no motion sensor |
 | 2 | The same, plus a motion sensor and motion alerts |
 | 3 | [A small soil probe](#option-3-small-soil-probe) built from three garden lights. No extender, Bluetooth, button or solar light |
+| 4 | [The lowest power probe](#option-4-soil-powered-probe), for soil cells or plain AA batteries. Soil reports only |
 
 The next sections are for options 1 and 2.
 
@@ -83,7 +84,7 @@ The next sections are for options 1 and 2.
 
 ### Power
 
-**Soil power can't run this version,** even for 10 minutes in 30. These are estimates, not measurements:
+**Soil power can't run options 1 and 2,** even for 10 minutes in 30. These are estimates, not measurements. Small zinc cells [measured by researchers](#option-4-soil-powered-probe) made even less, about 0.2 to 0.6 mW for six:
 
 | | Average power | Compared with six soil pots (0.6 to 3 mW) |
 |---|---|---|
@@ -91,7 +92,7 @@ The next sections are for options 1 and 2.
 | 10 minutes on, 20 off | about 200 mW | 70 to 330 times too much |
 | One quick report every 30 minutes | about 5 to 10 mW | about 2 to 17 times too much |
 
-A solar panel and a battery close the gap. With about 4 hours of good sun a day, a 3 W panel should carry the 10 on, 20 off cycle, and a 10 W panel should keep everything on. A 3,000 mAh lithium cell should last about 2 days of cycling without sun. Go bigger for a shady spot or winter. The soil pots would add too little to be worth wiring in.
+A solar panel and a battery close the gap. With about 4 hours of good sun a day, a 3 W panel should carry the 10 on, 20 off cycle, and a 10 W panel should keep everything on. A 3,000 mAh lithium cell should last about 2 days of cycling without sun. Go bigger for a shady spot or winter. The soil pots would add too little to be worth wiring in. [Option 4](#option-4-soil-powered-probe) is the one built for soil power.
 
 ### Parts and wiring, options 1 and 2
 
@@ -187,12 +188,92 @@ To keep up, each cell needs to put in about 25 to 70 mAh a day. A 20 mA cell giv
 
 **Cold and heat:** neither NiMH nor lithium should be charged below 0°C, and nothing in these wirings stops that. Cover the solar cells in freezing weather. Keep the box out of direct sun.
 
+### Option 4: soil-powered probe
+
+It does the same job as option 3, on far less power. A small timer board cuts its power completely between reports. It then sends each reading straight to the watering timer by radio (ESP-NOW), without joining the WiFi. Set `OPTION` to 4.
+
+**Can soil run it? Only just, by calculation, and nobody has built this one yet.** These are the numbers:
+
+| | Amount |
+|---|---|
+| One report, estimated | 0.2 to 0.6 joules |
+| One small zinc and graphite soil cell, [measured by researchers](https://patpannuto.com/pubs/josephson2020farmingelectrons.pdf) | About 0.03 mW outdoors, 0.05 to 0.1 mW in the lab |
+| Six of those, after harvester losses | One report every 8 to 85 minutes |
+| Cells for one report every 40 minutes, at worst | About 12 |
+
+- **The timer's limit stays at 50 minutes.** Old readings must not start watering. If the cells fall behind, that zone's moisture watering pauses until the next report.
+- **Dry soil makes less power.** Cells in the bed itself can fade just when it needs water. With no reading, moisture watering stays off, and the bed gets drier still. Put the cells in separate pots that you keep damp.
+- **Twenty probes would need 120 to 240 soil cells.** For a whole garden, the battery build below is the practical one.
+
+**Battery build: the same probe on three AAs, with no soil and no sun.** It should use about 1 to 4 mAh a day, so 3,200 mAh lasts a year or more. By then the batteries' own self-discharge matters more than the probe. Choose low self-discharge NiMH. Test this one first: it proves the radio and timer before you build any soil cells.
+
+#### Wiring the battery build
+
+You need an [Adafruit TPL5110 timer board](https://learn.adafruit.com/adafruit-tpl5110-power-timer-breakout) as well as the S3 Mini and the soil sensor. Set `BATTERY_TYPE` to `NIMH_3`, or `ALKALINE_3` for throwaway ones.
+
+1. **Power in:** three AAs in a row → TPL5110 VDD and GND.
+2. **Power out:** TPL5110 DRV → the S3 Mini's **5V**. GND → GND.
+3. **Done signal:** TPL5110 DONE → GPIO 10.
+4. **Capacitor:** 470 µF, 10 V, from TPL5110 VDD to GND. Its − stripe goes to GND.
+5. **Battery reading:** the S3 Mini's 5V → 100k → GPIO 2 → 100k → GND, with a 100 nF capacitor from GPIO 2 to GND.
+6. **Soil sensor:** VCC → GPIO 4, AOUT → GPIO 1, GND → GND, and a 1 megohm resistor from GPIO 1 to GND.
+7. **Time between reports:** cut the small trace on the back of the TPL5110 board that connects its dial. Then fit a resistor from DELAY to GND: about 77.6k for 20 minutes, or 104.7k for 40.
+
+#### Extra parts for soil power
+
+Build this only once the battery build works. It replaces the three AAs. Set `BATTERY_TYPE` to `CAPACITOR`.
+
+| Part | Job |
+|---|---|
+| 6 to 12 soil cells: zinc sheet and a graphite rod, not touching, in damp soil | Each gives under 1 V |
+| BQ25570 harvester board | Collects from as little as 0.1 V once started |
+| Two 2.7 V, 3 F or larger supercapacitors in a row | Stores enough for the WiFi radio's short bursts |
+| Load switch that turns on with a high signal, such as a TPS22918 | Keeps the power off until there is enough stored |
+
+- **Cells:** one per pot, with every pot separate from the ground and from the others. Join two pots in a row, graphite of one to zinc of the next, for more voltage. Then join the pairs side by side, + to + and − to −. Graphite is the + end. This only works in separate pots, because cells that share soil short each other out.
+- **Harvester:** cells → its input, supercapacitors → its battery terminals. It must stop charging at 4.2 V, signal "battery OK" above about 3.7 V and drop it at about 3.4 V, and hold its input at 50% of the open voltage. Boards come set differently, and changing one can mean swapping tiny resistors. Check before you buy.
+- **Load switch:** in from the supercapacitors, out to TPL5110 VDD, and its ON pin from the harvester's "battery OK". Without it, a flat probe can keep trying to start and never recover.
+- **Supercapacitors:** use the round can type, not the 5.5 V coin type. Coin types usually can't supply the radio's bursts.
+- **Fill the supercapacitors first,** from three AA NiMH for a few minutes, through a 10 ohm resistor. The harvester needs about 0.6 V to start from empty, and working soil cells may not reach that.
+- Cut the LED trace on the TPL5110 board too. Adafruit measured 20 µA for the board, which would be a big share of what soil makes.
+- **Keep zinc and copper out of soil that grows food.** The zinc is slowly used up and stays in the soil, up to about 1 gram a year for each cell.
+
+#### Setting up option 4
+
+It needs only `LANDMARK_NUMBER`, `PROBE_KEY` and `TIMER_RADIO`. No WiFi name or password goes on the board.
+
+1. The timer needs the update that hears these probes. On its page, open a zone's settings. `TIMER_RADIO` is shown under **Moisture probe**.
+2. **Disconnect the wire to the 5V pad before you plug in USB.** Otherwise USB pushes power back into the batteries or supercapacitors.
+3. Upload, then press reset. On USB it reports every 5 seconds for 10 minutes. Choose it on the timer's page and calibrate it dry and wet.
+4. Unplug USB, connect the 5V wire and press the button on the TPL5110 board.
+
+- **It must reach the timer itself.** These reports don't pass through extenders.
+- If your router changes channel, it finds the timer again on the second or third wake.
+- If it keeps reporting every 5 seconds without USB, the DONE wire isn't working and it will run flat.
+- It sends no phone alerts. Its battery level is on the timer's page.
+- Reports are signed with `PROBE_KEY` and numbered, so they can't be faked or replayed while the timer is running. If you erase a board's flash, restart the timer.
+
+#### What about burying a potato battery?
+
+A zinc piece and a copper piece pushed into a potato make about 0.8 V. The energy comes from the zinc being used up. The potato, like damp soil, only sits between the metals.
+
+- **Boil it first:** in [this study](https://tau.ac.il/~agolberg/pdf/2010_3.pdf), boiled potatoes gave up to about ten times the power of raw ones.
+- **It won't last.** A buried potato rots, so expect to replace it. A plain soil pot only needs water and, in the end, new zinc.
+- **Never eat a potato that has held the metals,** and keep them out of soil that grows food.
+- **A fair test:** use two pots of the same soil, not touching the ground or each other. Put the same size zinc and copper, the same distance apart, in each. In one pot, push the metals into a boiled potato and bury it. Connect a 1,000 ohm resistor across each pair, and write down the voltage once a day for 4 weeks. Power in mW is volts × volts, so 0.3 V is 0.09 mW. The one with more power at the end wins, not the one that starts best.
+
+### Mixing options in one garden
+
+The timer keeps every Landmark in one list, so all four options work side by side. Give each its own number, from 1 to 40. Any board that extends WiFi, including `Pip_Extender`, must be 1 to 15. For now, each zone uses one Landmark.
+
 ### Setting it up
+
+For options 1 to 3. Option 4 has [its own steps](#setting-up-option-4).
 
 1. In the timer's `config.h`, set `PROBE_KEY` to 16 or more random letters and numbers, and upload it to the timer.
 2. In `Pip_Landmark_S3.ino`, fill in your WiFi, the same `PROBE_KEY`, and the timer's number address. Reserve that address in your router so it doesn't change.
 3. For phone alerts, set `ALERT_URL` to `https://ntfy.sh/` and a long, random topic, and subscribe to it in the ntfy app.
-4. Give every board its own `LANDMARK_NUMBER`. Boards running `Pip_Extender` count too.
+4. Give every board its own `LANDMARK_NUMBER`, as in [Mixing options](#mixing-options-in-one-garden). Boards running `Pip_Extender` count too.
 5. In the Arduino IDE, choose Waveshare ESP32-S3-Zero and **Partition Scheme: Minimal SPIFFS**, upload, then press reset. For the next 10 minutes, it reports every 5 seconds. Option 3 has to be calibrated in that time.
 6. On the timer's page, open the zone's settings, choose that Landmark as its moisture probe, and save. Then calibrate it dry and wet.
 7. For the dry soil alert, copy the dry and wet readings from the timer's page into `SOIL_DRY_MV` and `SOIL_WET_MV`, and upload again.
