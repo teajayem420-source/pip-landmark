@@ -1,0 +1,13 @@
+partdown 3
+part "TPL5110 timer board" {
+  bought
+  mass 2 g
+  color "#2b3a67"
+  // rough: stand-in at the listed 19.3 x 18 x 4.5 mm, without header pins
+  sketch plan on xy { outline = rect(19.3 mm, 18 mm, corner: 1 mm) }
+  pcb = extrude(plan, 1.6 mm)
+  sketch button_plan on pcb.top { button = rect(5 mm, 5 mm) }
+  button = extrude(button_plan, 2.9 mm)
+  color button "#c3c7cc"
+  frame foot = place(pcb.bottom, at: [0, 0])
+}

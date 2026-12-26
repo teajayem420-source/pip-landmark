@@ -1,0 +1,15 @@
+partdown 3
+part "Garden light solar cell" {
+  use box = part("body.part")
+  use lid = part("lid.part")
+  bought
+  material "Epoxy glass" (density: 1800 kg/m3)
+  color "#1d2f4d"
+  // rough: stand-in. Yours will differ, so measure them.
+  sketch plan on xy { outline = rect(box.cell_w, box.cell_l, corner: 0.5 mm) }
+  cell = extrude(plan, lid.cell_t, down: true)
+  sketch lines_plan on cell.top { fingers = repeat(rect(box.cell_w - 4 mm, 0.4 mm), at: row(from: [0, -box.cell_l / 2 + 5 mm], to: [0, box.cell_l / 2 - 5 mm], count: 7)) }
+  lines = cut(lines_plan, depth: 0.05 mm)
+  color lines.floor "#9fb0c8"
+  frame face = place(cell.top, at: [0, 0])
+}

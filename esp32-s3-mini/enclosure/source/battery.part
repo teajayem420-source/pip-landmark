@@ -1,0 +1,20 @@
+partdown 3
+part "AA NiMH in a holder" {
+  use box = part("body.part")
+  bought
+  mass 34 g
+  color "#3b3f45"
+  // rough: stand-in for a single AA holder with wires, 58 x 17 x 15 mm
+  sketch plan on xy { outline = rect(box.holder_l - 1 mm, box.holder_w - 0.5 mm, corner: 1 mm) }
+  tray = extrude(plan, 15 mm)
+  sketch bay_plan on tray.top { bay = rect(box.holder_l - 4 mm, 14.8 mm) }
+  bay = cut(bay_plan, depth: 13.5 mm)
+  sketch side_plan on tray.top { gap = rect(34 mm, 30 mm) }
+  sides = cut(side_plan, depth: 5 mm)
+  sketch aa_plan on yz(-25.2 mm) { can = circle(d: 14.2 mm, center: [0, 8.4 mm]) }
+  aa = extrude(aa_plan, 49 mm)
+  sketch nub_plan on aa.end { nub = circle(d: 5.5 mm, center: [0, 8.4 mm]) }
+  nub = extrude(nub_plan, 1.5 mm)
+  color aa.sides "#3f8f5f"
+  frame foot = place(tray.bottom, at: [0, 0])
+}
