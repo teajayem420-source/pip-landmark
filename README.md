@@ -2,6 +2,8 @@
 
 A small outdoor property guard that also switches a WiFi extender on and off. It watches for motion, sends alerts to your phone, and drops to Bluetooth only when its battery runs low.
 
+**Want a soil probe for the watering timer?** Use the [ESP32-S3 Mini version](#soil-probe-on-the-esp32-s3-mini). It also extends the WiFi, all on one board.
+
 There are two versions of the guard code that do the same main job:
 
 | Folder | Board | Language |
@@ -11,7 +13,7 @@ There are two versions of the guard code that do the same main job:
 
 `extender/Pip_Extender` goes on a third board, a classic ESP32, which carries the WiFi for either version.
 
-**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet.
+**Status: experimental.** Nothing here has been run on real hardware yet. The Pico W and extender code has been tested in simulations, and the extender sketch builds for a classic ESP32 (esp32 board package 4.0.0). The Uno sketch has not been compiled yet. The ESP32-S3 Mini sketch builds for the Waveshare ESP32-S3-Zero (esp32 board package 4.0.0).
 
 ## What it does
 
@@ -41,6 +43,44 @@ Together they offer **one network name and password** and arrange themselves:
 - Devices on the outdoor network can use the internet and reach your home network, but home devices can't start a connection to them.
 - Up to 8 devices can join each extender, counting other extenders.
 - For the longest reach, use ESP32 boards with an outside antenna (such as the ESP32-WROOM-32U), mount them high, and keep each one in clear view of the next.
+
+## Soil probe on the ESP32-S3 Mini
+
+`esp32-s3-mini/Pip_Landmark_S3` is for the Waveshare ESP32-S3 Mini (also sold as ESP32-S3-Zero), the same board as the watering timer. One board reads a soil sensor, reports it to the [watering timer](https://github.com/teajayem420-source/claude-buddy-pip-ol-pal/tree/main/watering-timer) over WiFi and extends the WiFi. It has no motion guard, phone alerts or Bluetooth.
+
+| Battery | WiFi extender | Soil reports |
+|---|---|---|
+| 60% and up, or no battery fitted | On | Every minute |
+| 50-60% | Stays as it was | Stays as it was |
+| 10-50% | Off | Every 20 minutes, asleep in between |
+| Below 10% | Off | None, to spare the battery |
+
+With `EXTEND_WIFI` set to `false` and a battery fitted, it always sleeps between reports, so it needs a much smaller solar panel.
+
+**It needs solar and a battery, or a USB supply.** Soil power can't run its WiFi.
+
+| Connect | To the ESP32-S3 Mini |
+|---|---|
+| Soil sensor AOUT, plus a 1 megohm resistor to GND | GPIO 1 |
+| Soil sensor VCC | GPIO 4 (not 3V3, so it is off between readings) |
+| Soil sensor GND | GND |
+| Battery +, through a 100k / 100k divider, plus a 100 nF capacitor from the pin to GND | GPIO 2 |
+| 5 V output of the solar charger board | 5V and GND |
+
+- Use a charger board with a **5 V output**. The 5V pad takes 3.7 to 6 V, and a lithium cell drops below that before it is empty.
+- Don't connect that 5 V supply and USB at the same time, unless you have checked that your charger board allows it.
+- Keep metal and wiring away from the small antenna at the end of the board.
+- Capacitive sensors draw a few milliamps, which GPIO 4 can supply. Don't run anything bigger from it.
+
+**Setting it up**
+
+1. In the timer's `config.h`, set `PROBE_KEY` to 16 or more random letters and numbers, and upload it to the timer.
+2. In `Pip_Landmark_S3.ino`, fill in your WiFi, the same `PROBE_KEY`, and the timer's number address. Reserve that address in your router so it doesn't change.
+3. Give every board its own `LANDMARK_NUMBER`. Boards running `Pip_Extender` count too.
+4. In the Arduino IDE, choose Waveshare ESP32-S3-Zero, upload, then press reset. For the next 10 minutes, it reports every 5 seconds.
+5. On the timer's page, open the zone's settings, choose that Landmark as its moisture probe, and save. Then calibrate it dry and wet.
+
+**Before you trust it,** run one beside a wired probe for a few days. Connect the watering timer to your home WiFi, not to the outdoor network: the Landmarks can't reach it there.
 
 ## The shared 20-minute schedule on soil power
 
